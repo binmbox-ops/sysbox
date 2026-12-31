@@ -410,22 +410,42 @@ func doTmpfsCopyUp(m *configs.Mount, rootfs, mountLabel string) (Err error) {
 	})
 }
 
-// mkdirall calls into os.Mkdirall(), but precedes the call with an open of the current
-// working directory (cwd). This avoids permission-denied problems on the Mkdirall call
-// when shiftfs is mounted on the cwd. The exact cause of the permission problem is not
-// clear and needs further investigation.
+// mkdirall creates directories inside the container's rootfs. It precedes the
+// creation with an open of the current working directory (cwd). This avoids
+// permission-denied problems on the MkdirAll call when shiftfs is mounted on
+// the cwd. The exact cause of the permission problem is not clear and needs
+// further investigation.
+//
+// The creation itself is scoped to the rootfs via pathrs (a component-by-
+// component walk that refuses to follow symlinks, CVE-2024-45310). If the
+// scoped creation fails with a permission error, we fall back to asking the
+// parent sysbox-runc process to do it.
 func mkdirall(path string, mode os.FileMode, config *configs.Config, pipe io.ReadWriter) error {
 
 	fd, err := syscall.Open(".", unix.O_PATH|unix.O_CLOEXEC|unix.O_DIRECTORY, 0)
 	if err != nil {
 		return fmt.Errorf("failed to open current dir.")
 	}
+	defer syscall.Close(fd)
 
 	if err := syscall.Fchdir(fd); err != nil {
 		return fmt.Errorf("fchdir %s failed: %v", path, err)
 	}
 
-	if err := os.MkdirAll(path, mode); err != nil {
+	// Create the directory scoped to the rootfs. os.MkdirAll can inadvertently
+	// follow symlinks, so an attacker-controlled image could trick us into
+	// creating directories on the host (CVE-2024-45310). Note that path here
+	// has already been SecureJoin'd with "." by the callers.
+	scopedErr := pathrs.MkdirAllInRoot(".", path, mode)
+
+	if scopedErr != nil && !errors.Is(scopedErr, unix.EACCES) && !errors.Is(scopedErr, unix.EPERM) {
+		// A non-permission failure means the path is unsafe (symlink component
+		// or similar) or the filesystem is read-only; don't retry via the
+		// parent process, as that would perform the same unsafe operation.
+		return fmt.Errorf("scoped mkdirall %s with mode %o failed: %v", path, mode, scopedErr)
+	}
+
+	if scopedErr != nil {
 
 		// In some cases the container's init process process won't have
 		// permission to perform the mkdir (e.g., if the parent directory in the
@@ -444,10 +464,6 @@ func mkdirall(path string, mode os.FileMode, config *configs.Config, pipe io.Rea
 		if err := syncParentDoOp([]opReq{req}, pipe); err != nil {
 			return fmt.Errorf("mkdirall %s with mode %o failed: %v", path, mode, err)
 		}
-	}
-
-	if err := syscall.Close(fd); err != nil {
-		return fmt.Errorf("failed to close fd %d", fd)
 	}
 
 	return nil
@@ -1146,11 +1162,27 @@ func createIfNotExists(path string, isDir bool, config *configs.Config, pipe io.
 			if err := mkdirall(filepath.Dir(path), 0755, config, pipe); err != nil {
 				return err
 			}
-			f, err := os.OpenFile(path, os.O_CREATE, 0755)
+			// Create the target file. We want to avoid opening any file that
+			// is already there because it could be a "bad" file like an
+			// invalid device or hung tty that might cause a DoS, so we use
+			// mknodat on the parent directory handle (CVE-2024-45310). The
+			// base name contains no "/" components and mknodat does not
+			// follow trailing symlinks. If we get EEXIST, there was already
+			// an inode there and we can consider that a success.
+			dirPath, filename, err := pathrs.SplitPath(path)
 			if err != nil {
 				return err
 			}
-			f.Close()
+			dirFd, err := pathrs.MkdirAllInRootOpen(".", dirPath, 0o755)
+			if err != nil {
+				return fmt.Errorf("make parent dir of file bind-mount %q: %w", path, err)
+			}
+			defer dirFd.Close()
+			if err := unix.Mknodat(int(dirFd.Fd()), filename, unix.S_IFREG|0o644, 0); err != nil {
+				if !errors.Is(err, unix.EEXIST) {
+					return &os.PathError{Op: "mknod file bind-mount target", Path: path, Err: err}
+				}
+			}
 		}
 	}
 	return nil
