@@ -180,6 +180,20 @@ jobs:
           name: sysbox-binaries
           path: binaries
 
+      - name: Flatten downloaded binaries
+        # upload-artifact keeps the source-tree paths
+        # (sysbox-runc/build/amd64/...); apk-build.sh expects a flat dir
+        # with the four binaries.
+        run: |
+          set -eu
+          mkdir -p flat
+          mv binaries/sysbox-runc/build/amd64/sysbox-runc     flat/sysbox-runc
+          mv binaries/sysbox-fs/build/amd64/sysbox-fs         flat/sysbox-fs
+          mv binaries/sysbox-mgr/build/amd64/sysbox-mgr       flat/sysbox-mgr
+          mv binaries/sysbox-runc/contrib/cmd/recvtty/recvtty flat/recvtty
+          rm -rf binaries
+          mv flat binaries
+
       - name: Build apk in alpine:3.25
         # abuild refuses to run as root, so the build runs as an unprivileged
         # user (uid/gid 1000:1000, matching the runner) inside the container.
@@ -248,13 +262,23 @@ jobs:
         run: |
           set -eu
           version="${GITHUB_REF_NAME#v}"
+          # Tag suffixes map to the base CHANGELOG entry: v0.7.3-sysext.1
+          # uses the "## [0.7.3]" section.
+          base="$(printf '%s' "${version}" | sed -E 's/^([0-9]+(\.[0-9]+)*)-.*$/\1/')"
           awk -v heading="## [${version}]" '
             index($0, heading) == 1 { found = 1; next }
             found && /^## / { exit }
             found { print }
           ' CHANGELOG.md > release/NOTES.md
+          if [[ ! -s release/NOTES.md && "${base}" != "${version}" ]]; then
+            awk -v heading="## [${base}]" '
+              index($0, heading) == 1 { found = 1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > release/NOTES.md
+          fi
           [[ -s release/NOTES.md ]] || {
-            echo "no CHANGELOG.md entry for ${version}" >&2
+            echo "no CHANGELOG.md entry for ${version} (base ${base})" >&2
             exit 1
           }
 
