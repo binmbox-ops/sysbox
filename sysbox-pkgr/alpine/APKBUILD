@@ -1,0 +1,49 @@
+# APKBUILD: Sysbox container runtime for Alpine Linux.
+#
+# Fork: github.com/binmbox-ops/sysbox (based on nestybox/sysbox v0.7.2,
+# see ../../PROVENANCE.md). Packages the static linux/amd64 binaries built
+# from the monorepo (see artifacts build-info.txt on the build host).
+#
+# Maintainer build flow (see README.alpine):
+#   1. Build the static binaries in the monorepo (make static targets).
+#   2. Stage them next to this APKBUILD: cp <build>/sysbox-{runc,fs,mgr} recvtty .
+#   3. abuild checksum && abuild -r
+# A native musl source-build variant (Alpine go + libseccomp-dev) can be
+# added later; the packaged static glibc binaries run on any Alpine.
+pkgname=sysbox
+pkgver=0.7.2
+pkgrel=0
+pkgdesc="Sysbox container runtime: system containers with systemd and Docker-in-Docker (binmbox-ops fork of nestybox/sysbox 0.7.2)"
+url="https://github.com/binmbox-ops/sysbox"
+arch="x86_64"
+license="Apache-2.0"
+# rsync is required by the sysbox-mgr preflight check.
+# The openrc service is POSIX sh — bash is NOT a runtime dependency.
+depends="rsync"
+options="!check !strip"
+source="sysbox-runc
+	sysbox-fs
+	sysbox-mgr
+	recvtty
+	sysbox.initd
+	README.alpine"
+sha256sums="17541b7b7687810621c703bddb64f24ec26e48b5c932c784dcf47abbabd1684c  sysbox-runc
+fde6677017bffe2526aac84b28e82a8800953437a28472090ed7f14cafe88192  sysbox-fs
+e47787338c09adef72bdda22db418b6c559be77072c784defb39efecd84d94e0  sysbox-mgr
+ac06675e369c7e9484b31e706438c2ebb516340efd1799c11c05a8fa2f333b99  recvtty
+0cc04e23a7acefb2fc214bed01ff3a541e9dce33d815235d25442241503887e1  sysbox.initd
+2d040f2e5b62f7f726158450f73570379a3802486e267eae6497f6b346fa60aa  README.alpine"
+
+build() {
+	# Binaries are prebuilt static artifacts; nothing to compile here.
+	return 0
+}
+
+package() {
+	install -Dm755 "$srcdir"/sysbox-runc "$pkgdir"/usr/bin/sysbox-runc
+	install -Dm755 "$srcdir"/sysbox-fs   "$pkgdir"/usr/bin/sysbox-fs
+	install -Dm755 "$srcdir"/sysbox-mgr  "$pkgdir"/usr/bin/sysbox-mgr
+	install -Dm755 "$srcdir"/recvtty     "$pkgdir"/usr/bin/recvtty
+	install -Dm755 "$srcdir"/sysbox.initd "$pkgdir"/etc/init.d/sysbox
+	install -Dm644 "$srcdir"/README.alpine "$pkgdir"/usr/share/doc/sysbox/README.alpine
+}

@@ -1,0 +1,82 @@
+# Sysbox on Alpine Linux
+
+The `sysbox` package for Alpine (binmbox-ops fork of nestybox/sysbox,
+version 0.7.2): a runtime for system containers — systemd, Docker-in-Docker
+with image builds, and similar workloads inside containers. The binaries
+are statically linked (no libc runtime dependencies) and were validated on
+Alpine 3.25 with the linux-virt 7.3.11 kernel.
+
+## Installation
+
+    # locally built package (or from your own repository):
+    apk add --allow-untrusted /path/to/sysbox-0.7.2-r0.apk
+
+    # enable and start the service:
+    rc-update add sysbox default
+    rc-service sysbox start
+
+The `sysbox` service starts sysbox-mgr, then sysbox-fs (logs:
+/var/log/sysbox-mgr.log, /var/log/sysbox-fs.log), loads the `tun` and
+`configfs` kernel modules (configfs is mounted at /sys/kernel/config),
+applies the scaling sysctls (inotify, keyring, pid_max), and starts
+BEFORE docker so that "docker --restart" works properly.
+
+Package dependency: `rsync` (sysbox-mgr preflight check), installed
+automatically.
+
+## Docker configuration
+
+The package does not touch the docker config (apk has no post-install
+hooks, and silently editing someone else's daemon.json is bad practice).
+Add the runtime manually:
+
+    # if /etc/docker/daemon.json does not exist:
+    mkdir -p /etc/docker
+    cat > /etc/docker/daemon.json <<'EOF'
+    {
+      "runtimes": {
+        "sysbox-runc": { "path": "/usr/bin/sysbox-runc" }
+      }
+    }
+    EOF
+
+    # if it already exists — merge the "runtimes" block into the existing JSON,
+    rc-service docker restart
+
+Verify:
+
+    docker info | grep -A2 Runtimes        # must list sysbox-runc
+    docker run --runtime=sysbox-runc --rm alpine:latest echo OK
+
+## Kernel / distribution notes
+
+- Kernel: any linux-virt/lts with user namespaces enabled
+  (user.max_user_namespaces > 0) and fuse. Acceptance passed on Alpine
+  3.25 with kernel 7.3.11-0-virt.
+- **Kernels without legacy ip_tables** (nf_tables only — like linux-virt
+  7.3.x, which does not even ship ip_tables.ko): the inner dockerd of
+  system containers must use the iptables-nft backend. Old demo images
+  with legacy iptables will not start. Recipe for an nft-backend image:
+  sysbox-dockerfiles/ubuntu-noble-systemd-docker-nft (noble + docker-ce +
+  update-alternatives iptables-nft).
+- If /dev/net/tun is missing and the tun module cannot be loaded,
+  sysbox-mgr 0.7.2 fails creating the default device — fixed in the fork
+  (nil-skip in deviceMgr); until then, make sure tun is loaded.
+
+## Building the package (maintainer)
+
+1. Build the static binaries in the monorepo (see the build-info of the
+   build artifacts: the `make static` targets of sysbox-runc/sysbox-fs/
+   sysbox-mgr + recvtty).
+2. Copy the binaries and this directory onto any Alpine machine:
+
+       apk add abuild
+       abuild-keygen -a -n          # throwaway key for local signing
+       cp sysbox-{runc,fs,mgr} recvtty sysbox.initd README.alpine APKBUILD pkgdir/
+       cd pkgdir && abuild -r
+
+3. The package lands in ~/packages/x86_64/sysbox-0.7.2-r0.apk.
+
+A "full" source-build variant inside the APKBUILD (native musl build:
+apk add go protobuf-dev libseccomp-dev musl-dev) is a possible future
+improvement; the current package ships the validated static binaries.

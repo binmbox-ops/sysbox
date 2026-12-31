@@ -1,0 +1,114 @@
+#!/sbin/openrc-run
+# OpenRC service for the Sysbox container runtime: starts sysbox-mgr,
+# then sysbox-fs (same order as sysbox-pkgr/systemd units). Must run
+# before docker so that "docker --restart" works properly with sysbox.
+
+description="Sysbox container runtime (sysbox-mgr + sysbox-fs)"
+
+pidfile_mgr="/run/sysbox/sysbox-mgr.pid"
+pidfile_fs="/run/sysbox/sysbox-fs.pid"
+log_mgr="/var/log/sysbox-mgr.log"
+log_fs="/var/log/sysbox-fs.log"
+
+depend() {
+	before docker
+	need localmount
+}
+
+# Wait until the daemon logs "Ready" (up to $3 seconds); fail fast if it died.
+_wait_ready() {
+	_local_log=$1
+	_local_name=$2
+	_local_timeout=$3
+	_i=0
+	while [ "$_i" -lt "$_local_timeout" ]; do
+		sleep 1
+		_i=$((_i + 1))
+		if grep -q "Ready" "$_local_log" 2>/dev/null; then
+			return 0
+		fi
+		if ! pidof "$_local_name" >/dev/null 2>&1; then
+			return 1
+		fi
+	done
+	return 1
+}
+
+# Wait (up to $2 seconds) for process $1 to exit.
+_wait_gone() {
+	_local_name=$1
+	_local_timeout=$2
+	_i=0
+	while pidof "$_local_name" >/dev/null 2>&1; do
+		if [ "$_i" -ge "$_local_timeout" ]; then
+			return 1
+		fi
+		sleep 1
+		_i=$((_i + 1))
+	done
+	return 0
+}
+
+start() {
+	mkdir -p /run/sysbox
+
+	# Kernel prerequisites (best effort): tun device for the default
+	# sysbox device, configfs for dummy configfs folders in containers.
+	modprobe tun 2>/dev/null
+	modprobe configfs 2>/dev/null
+	if [ ! -d /sys/kernel/config ]; then
+		mount -t configfs none /sys/kernel/config 2>/dev/null
+	fi
+
+	# Scaling sysctls (mirrors sysbox-pkgr/systemd/99-sysbox-sysctl.conf).
+	# Unknown knobs are skipped (Alpine has no kernel.unprivileged_userns_clone).
+	sysctl -qw fs.inotify.max_queued_events=1048576 2>/dev/null
+	sysctl -qw fs.inotify.max_user_watches=1048576 2>/dev/null
+	sysctl -qw fs.inotify.max_user_instances=1048576 2>/dev/null
+	sysctl -qw kernel.keys.maxkeys=20000 2>/dev/null
+	sysctl -qw kernel.keys.maxbytes=1400000 2>/dev/null
+	sysctl -qw kernel.pid_max=4194304 2>/dev/null
+
+	ulimit -n unlimited 2>/dev/null
+
+	# Fresh log files, so the "Ready" check never matches stale content.
+	rm -f "$log_mgr"
+
+	ebegin "Starting sysbox-mgr"
+	start-stop-daemon --start --background --make-pidfile \
+		--pidfile "$pidfile_mgr" --exec /usr/bin/sysbox-mgr \
+		-- --log "$log_mgr"
+	eend $?
+	if ! _wait_ready "$log_mgr" sysbox-mgr 45; then
+		eend 1 "sysbox-mgr failed to start; see $log_mgr"
+		return 1
+	fi
+
+	rm -f "$log_fs"
+
+	ebegin "Starting sysbox-fs"
+	start-stop-daemon --start --background --make-pidfile \
+		--pidfile "$pidfile_fs" --exec /usr/bin/sysbox-fs \
+		-- --log "$log_fs"
+	eend $?
+	if ! _wait_ready "$log_fs" sysbox-fs 10; then
+		eend 1 "sysbox-fs failed to start; see $log_fs"
+		return 1
+	fi
+}
+
+stop() {
+	ebegin "Stopping sysbox-fs"
+	if [ -f "$pidfile_fs" ]; then
+		start-stop-daemon --stop --pidfile "$pidfile_fs"
+	fi
+	_wait_gone sysbox-fs 10
+	eend $?
+	ebegin "Stopping sysbox-mgr"
+	if [ -f "$pidfile_mgr" ]; then
+		start-stop-daemon --stop --pidfile "$pidfile_mgr"
+	fi
+	_wait_gone sysbox-mgr 30
+	eend $?
+	rm -f "$pidfile_fs" "$pidfile_mgr"
+}
