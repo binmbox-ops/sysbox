@@ -109,18 +109,15 @@ mkdir -p "${apk_out}"
 export REPODEST="${repo_dir}/apk-repo"
 mkdir -p "${REPODEST}"
 
-# The throwaway signing key is not installed into the container's trusted
-# keys, so abuild's repository-index signing step fails with "UNTRUSTED
-# signature" AFTER the package itself is built, and its failure cleanup
-# removes the package. That step is only needed for publishing an apk
-# repository, which CI does not do: disable it via abuild.conf and keep the
-# build dirs (-K) so the package survives for retrieval.
-mkdir -p "${HOME}/.config/abuild"
-{
-    cat "${HOME}/.config/abuild/abuild.conf" 2>/dev/null || true
-    printf 'INDEX_SIGN=\n'
-} > "${HOME}/.config/abuild/abuild.conf.new"
-mv -f "${HOME}/.config/abuild/abuild.conf.new" "${HOME}/.config/abuild/abuild.conf"
+# abuild's repository-index signing step runs at the end of every build and
+# fails with "UNTRUSTED signature" when the signing key's public half is not
+# in the container's trusted keys; its failure cleanup then removes the
+# built package. Install the ephemeral key's public half (CI-only, thrown
+# away with the container) so the index step succeeds and the apk survives.
+mkdir -p /etc/apk/keys
+for pub in "${HOME}/.config/abuild/"*.rsa.pub; do
+    [[ -f ${pub} ]] && cp -f "${pub}" /etc/apk/keys/
+done
 
 abuild -rK
 
