@@ -28,7 +28,9 @@ import (
 
 	"github.com/mrunalp/fileutils"
 
+	pathrslite "github.com/cyphar/filepath-securejoin/pathrs-lite"
 	"github.com/opencontainers/runc/internals/linux"
+	"github.com/opencontainers/runc/internals/pathrs"
 	"github.com/opencontainers/runc/internals/sys"
 	"github.com/opencontainers/runc/libcontainer/cgroups"
 	"github.com/opencontainers/runc/libcontainer/configs"
@@ -55,6 +57,32 @@ func needsSetupDev(config *configs.Config) bool {
 	return true
 }
 
+// doSetupDev sets up the container's /dev (device nodes, ptmx symlink, and
+// the standard /dev symlinks). The /dev initialisation is done via an
+// O_PATH handle to the container's rootfs so that all of the operations are
+// scoped to the rootfs and cannot be redirected by a malicious image (CVE-2026-41579).
+// sysbox-runc: the rootfs is accessed via the "." working directory (we may
+// not have access to it via the absolute path), so we open "." to get the
+// rootfs handle.
+func doSetupDev(config *configs.Config, pipe io.ReadWriter) error {
+	rootFd, err := pathrs.OpenInRoot(".", ".", unix.O_DIRECTORY|unix.O_PATH)
+	if err != nil {
+		return fmt.Errorf("open container rootfs handle: %w", err)
+	}
+	defer rootFd.Close()
+
+	if err := createDevices(rootFd, config, pipe); err != nil {
+		return fmt.Errorf("error creating device nodes: %w", err)
+	}
+	if err := setupPtmx(rootFd); err != nil {
+		return fmt.Errorf("error setting up ptmx: %w", err)
+	}
+	if err := setupDevSymlinks(rootFd); err != nil {
+		return fmt.Errorf("error setting up /dev symlinks: %w", err)
+	}
+	return nil
+}
+
 // prepareRootfs sets up the devices, mount points, and filesystems for use inside a new
 // mount namespace. It must be called from the container's rootfs. It doesn't set anything
 // as ro. You must call finalizeRootfs after this function to finish setting up the
@@ -78,14 +106,8 @@ func prepareRootfs(pipe io.ReadWriter, iConfig *initConfig) (err error) {
 
 	setupDev := needsSetupDev(config)
 	if setupDev {
-		if err := createDevices(config, pipe); err != nil {
-			return newSystemErrorWithCause(err, "creating device nodes")
-		}
-		if err := setupPtmx(config); err != nil {
-			return newSystemErrorWithCause(err, "setting up ptmx")
-		}
-		if err := setupDevSymlinks(config.Rootfs); err != nil {
-			return newSystemErrorWithCause(err, "setting up /dev symlinks")
+		if err := doSetupDev(config, pipe); err != nil {
+			return newSystemErrorWithCause(err, "configuring container /dev")
 		}
 	}
 
@@ -295,17 +317,25 @@ func mountCgroupV1(m *configs.Mount, enableCgroupns bool, config *configs.Config
 			}
 		}
 	}
-	for _, mc := range merged {
-		for _, ss := range strings.Split(mc, ",") {
-			// symlink(2) is very dumb, it will just shove the path into
-			// the link and doesn't do any checks or relative path
-			// conversion. Also, don't error out if the cgroup already exists.
-			dest, err := securejoin.SecureJoin(".", filepath.Join(m.Destination, ss))
-			if err != nil {
-				return err
-			}
-			if err := os.Symlink(mc, dest); err != nil && !os.IsExist(err) {
-				return err
+	// Create the symlinks for the merged cgroup controllers. The operations
+	// are scoped to the rootfs via a rootFd handle so that a malicious image
+	// cannot redirect them outside of the rootfs (CVE-2026-41579).
+	if len(merged) > 0 {
+		rootFd, err := pathrs.OpenInRoot(".", ".", unix.O_DIRECTORY|unix.O_PATH)
+		if err != nil {
+			return fmt.Errorf("open container rootfs handle: %w", err)
+		}
+		defer rootFd.Close()
+
+		for _, mc := range merged {
+			for _, ss := range strings.Split(mc, ",") {
+				// symlink(2) is very dumb, it will just shove the path into
+				// the link and doesn't do any checks or relative path
+				// conversion. Also, don't error out if the cgroup already exists.
+				dest := filepath.Join(m.Destination, ss)
+				if err := pathrs.SymlinkInRoot(mc, rootFd, dest); err != nil && !errors.Is(err, os.ErrExist) {
+					return err
+				}
 			}
 		}
 	}
@@ -734,7 +764,7 @@ func getCgroupMounts(m *configs.Mount) ([]*configs.Mount, error) {
 	return binds, nil
 }
 
-func setupDevSymlinks(rootfs string) error {
+func setupDevSymlinks(rootFd *os.File) error {
 	var links = [][2]string{
 		{"/proc/self/fd", "/dev/fd"},
 		{"/proc/self/fd/0", "/dev/stdin"},
@@ -747,12 +777,9 @@ func setupDevSymlinks(rootfs string) error {
 		links = append(links, [2]string{"/proc/kcore", "/dev/core"})
 	}
 	for _, link := range links {
-		var (
-			src = link[0]
-			dst = filepath.Join(".", link[1])
-		)
-		if err := os.Symlink(src, dst); err != nil && !os.IsExist(err) {
-			return fmt.Errorf("symlink %s %s %s", src, dst, err)
+		target, devName := link[0], link[1]
+		if err := pathrs.SymlinkInRoot(target, rootFd, devName); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
 		}
 	}
 	return nil
@@ -786,8 +813,9 @@ func reOpenDevNull() error {
 	return nil
 }
 
-// Create the device nodes in the container.
-func createDevices(config *configs.Config, pipe io.ReadWriter) error {
+// Create the device nodes in the container. rootFd is an O_PATH handle to
+// the container's rootfs, so that all operations are scoped to it (CVE-2026-41579).
+func createDevices(rootFd *os.File, config *configs.Config, pipe io.ReadWriter) error {
 	useBindMount := system.RunningInUserNS() || config.Namespaces.Contains(configs.NEWUSER)
 	oldMask := unix.Umask(0000)
 	for _, node := range config.Devices {
@@ -799,7 +827,7 @@ func createDevices(config *configs.Config, pipe io.ReadWriter) error {
 
 		// containers running in a user namespace are not allowed to mknod
 		// devices so we can just bind mount it from the host.
-		if err := createDeviceNode(node, useBindMount, config, pipe); err != nil {
+		if err := createDeviceNode(rootFd, node, useBindMount, config, pipe); err != nil {
 			unix.Umask(oldMask)
 			return err
 		}
@@ -808,31 +836,61 @@ func createDevices(config *configs.Config, pipe io.ReadWriter) error {
 	return nil
 }
 
-func bindMountDeviceNode(rootfs, dest string, node *devices.Device) error {
-	f, err := os.Create(dest)
-	if err != nil && !os.IsExist(err) {
+// bindMountDeviceNode bind-mounts the host device node.Path onto the
+// container-relative destination dest, using rootFd (an O_PATH handle to the
+// container's rootfs) so that the destination cannot be redirected outside of
+// the rootfs (CVE-2026-41579).
+func bindMountDeviceNode(rootFd *os.File, dest string, node *devices.Device) error {
+	dirPath, filename, err := pathrs.SplitPath(dest)
+	if err != nil {
 		return err
 	}
-	if f != nil {
-		f.Close()
+
+	// Create the parent directories (scoped to the rootfs).
+	dirFd, err := pathrslite.MkdirAllHandle(rootFd, dirPath, 0o755)
+	if err != nil {
+		return fmt.Errorf("make parent dir of device node %q: %w", dest, err)
 	}
-	return utils.WithProcfd(rootfs, dest, func(procfd string) error {
-		return unix.Mount(node.Path, procfd, "bind", unix.MS_BIND, "")
-	})
+	defer dirFd.Close()
+
+	// Create the target file. We want to avoid opening any file that is
+	// already there because it could be a "bad" file like an invalid device
+	// or hung tty that might cause a DoS, so we use mknodat. filename does
+	// not contain any "/" components, and mknodat does not follow trailing
+	// symlinks, so we can safely just call mknodat here. If we get EEXIST,
+	// there was already an inode there and we can consider that a success.
+	if err := unix.Mknodat(int(dirFd.Fd()), filename, unix.S_IFREG|0o644, 0); err != nil {
+		if !errors.Is(err, unix.EEXIST) {
+			return &os.PathError{Op: "mknod device bind-mount target", Path: dest, Err: err}
+		}
+	}
+
+	// Re-open the target via /proc/self/fd (like utils.WithProcfd, but with
+	// an already-scoped dirFd) so that the mount target is the inode we
+	// just created. sysbox-runc: the rootfs is the current working directory,
+	// so the procfd path (anchored at /proc) is used directly as the mount
+	// target.
+	procSelfFd, closer := utils.ProcThreadSelf("fd/")
+	defer closer()
+
+	procfd := filepath.Join(procSelfFd, strconv.Itoa(int(dirFd.Fd())), filename)
+	return unix.Mount(node.Path, procfd, "bind", unix.MS_BIND, "")
 }
 
-// Creates the device node in the rootfs of the container.
-func createDeviceNode(node *devices.Device, bind bool, config *configs.Config, pipe io.ReadWriter) error {
+// Creates the device node in the rootfs of the container. rootFd is an O_PATH
+// handle to the container's rootfs, so that all operations are scoped to it
+// (CVE-2026-41579).
+func createDeviceNode(rootFd *os.File, node *devices.Device, bind bool, config *configs.Config, pipe io.ReadWriter) error {
 	if node.Path == "" {
 		// The node only exists for cgroup reasons, ignore it here.
 		return nil
 	}
 
-	// sysbox-runc: use relative path for the rootfs as we may not have access to it via the abs path.
-	rootfs := "."
-
-	// Verify the device node path is within the container's rootfs
-	dest, err := securejoin.SecureJoin(rootfs, node.Path)
+	// Verify the device node path is within the container's rootfs.
+	// sysbox-runc: use a relative subpath as we may not have access to the
+	// rootfs via the abs path; the rootFd handle scopes all operations to
+	// the rootfs regardless.
+	dest, err := securejoin.SecureJoin(".", node.Path)
 	if err != nil {
 		return err
 	}
@@ -840,13 +898,13 @@ func createDeviceNode(node *devices.Device, bind bool, config *configs.Config, p
 		return err
 	}
 	if bind {
-		return bindMountDeviceNode(rootfs, dest, node)
+		return bindMountDeviceNode(rootFd, dest, node)
 	}
 	if err := mknodDevice(dest, node); err != nil {
 		if os.IsExist(err) {
 			return nil
 		} else if os.IsPermission(err) {
-			return bindMountDeviceNode(rootfs, dest, node)
+			return bindMountDeviceNode(rootFd, dest, node)
 		}
 		return err
 	}
@@ -933,12 +991,15 @@ func setReadonly() error {
 
 }
 
-func setupPtmx(config *configs.Config) error {
+// setupPtmx sets up the /dev/ptmx symlink. The operations are scoped to the
+// rootfs via rootFd so that they cannot be redirected by a malicious image
+// (CVE-2026-41579).
+func setupPtmx(rootFd *os.File) error {
 	ptmx := "dev/ptmx"
-	if err := os.Remove(ptmx); err != nil && !os.IsNotExist(err) {
+	if err := pathrs.UnlinkInRoot(rootFd, ptmx, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Symlink("pts/ptmx", ptmx); err != nil {
+	if err := pathrs.SymlinkInRoot("pts/ptmx", rootFd, ptmx); err != nil {
 		return fmt.Errorf("symlink dev ptmx %s", err)
 	}
 	return nil
