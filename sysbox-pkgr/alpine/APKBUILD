@@ -12,14 +12,16 @@
 # added later; the packaged static glibc binaries run on any Alpine.
 pkgname=sysbox
 pkgver=0.7.2
-pkgrel=0
+pkgrel=1
 pkgdesc="Sysbox container runtime: system containers with systemd and Docker-in-Docker (binmbox-ops fork of nestybox/sysbox 0.7.2)"
 url="https://github.com/binmbox-ops/sysbox"
 arch="x86_64"
 license="Apache-2.0"
 # rsync is required by the sysbox-mgr preflight check.
+# fuse3 is required by sysbox-fs: without fusermount3 the fuse server init
+# fails and containers die with "fuseServer InitWait error" (found on VM).
 # The openrc service is POSIX sh — bash is NOT a runtime dependency.
-depends="rsync"
+depends="rsync fuse3"
 options="!check !strip"
 source="sysbox-runc
 	sysbox-fs
@@ -27,10 +29,10 @@ source="sysbox-runc
 	recvtty
 	sysbox.initd
 	README.alpine"
-sha256sums="17541b7b7687810621c703bddb64f24ec26e48b5c932c784dcf47abbabd1684c  sysbox-runc
-fde6677017bffe2526aac84b28e82a8800953437a28472090ed7f14cafe88192  sysbox-fs
-e47787338c09adef72bdda22db418b6c559be77072c784defb39efecd84d94e0  sysbox-mgr
-ac06675e369c7e9484b31e706438c2ebb516340efd1799c11c05a8fa2f333b99  recvtty
+sha256sums="cc8252565ae97dece7b320271abd0a86c11ff5f29dfdee5f4c6991c14d607ce1  sysbox-runc
+104069dda3bd9927ea837504651b717627b5d3a942105f7325cb2dcff12a98ef  sysbox-fs
+a1022730204ea74c2fa8b8a38a335218865c2dcc41fc9284b7d9d136968c2a32  sysbox-mgr
+b9efebc50c9f6ef9219cb02f0a35cde3b9c87af1dd04598fd2cafcac9898ddfe  recvtty
 0cc04e23a7acefb2fc214bed01ff3a541e9dce33d815235d25442241503887e1  sysbox.initd
 2d040f2e5b62f7f726158450f73570379a3802486e267eae6497f6b346fa60aa  README.alpine"
 
