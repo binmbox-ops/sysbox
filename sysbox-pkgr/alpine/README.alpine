@@ -63,6 +63,22 @@ Verify:
   sysbox-mgr 0.7.2 fails creating the default device — fixed in the fork
   (nil-skip in deviceMgr); until then, make sure tun is loaded.
 
+## Sysbox на Alpine / ядрах без legacy iptables (кратко)
+
+Alpine 3.20+ и ядра linux-virt (7.x) работают с Sysbox при условиях:
+user namespaces включены (`user.max_user_namespaces > 0`), смонтирован
+fuse, загружены модули `tun` и `configfs`. Если ядро без legacy
+`ip_tables` (только nf_tables, как linux-virt 7.3.x — там вообще нет
+`ip_tables.ko`), то inner docker в системных контейнерах должен
+использовать backend `iptables-nft`: образы со старым legacy iptables
+не запустятся. Готовый рецепт такого образа —
+`sysbox-dockerfiles/ubuntu-noble-systemd-docker-nft` (Ubuntu Noble +
+docker-ce + `update-alternatives iptables-nft`), см. также раздел
+«Kernel / distribution notes» выше. Пакет Alpine тянет `rsync` сам;
+скрипт `scr/sysbox` на Alpine требует `bash` и `rsync`
+(`apk add bash rsync`) и сам создаёт каталог kernel-headers при
+настройке.
+
 ## Building the package (maintainer)
 
 1. Build the static binaries in the monorepo (see the build-info of the
