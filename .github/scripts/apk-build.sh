@@ -56,10 +56,13 @@ done
 
 pushd "${apkdir}" > /dev/null
 
-# Throwaway signing key (CI-only; never published anywhere). abuild writes it
-# under $HOME/.config/abuild and picks it up via abuild.conf.
+# Throwaway signing key (CI-only; never published anywhere). The workflow
+# generates it as root before dropping to this user and installs the public
+# half into /etc/apk/keys; generate one here only if it is missing.
 export PACKAGER="GitHub Actions <actions@github.com>"
-abuild-keygen -a -n
+if ! ls "${HOME}/.config/abuild/"*.rsa >/dev/null 2>&1; then
+    abuild-keygen -a -n
+fi
 
 # Recompute the sha256sums in place against the staged files. `abuild checksum`
 # is not used: on alpine:3.25 it rewrites the block as sha512sums and corrupts
@@ -108,16 +111,6 @@ mkdir -p "${apk_out}"
 # home regardless of abuild version/user defaults.
 export REPODEST="${repo_dir}/apk-repo"
 mkdir -p "${REPODEST}"
-
-# abuild's repository-index signing step runs at the end of every build and
-# fails with "UNTRUSTED signature" when the signing key's public half is not
-# in the container's trusted keys; its failure cleanup then removes the
-# built package. Install the ephemeral key's public half (CI-only, thrown
-# away with the container) so the index step succeeds and the apk survives.
-mkdir -p /etc/apk/keys
-for pub in "${HOME}/.config/abuild/"*.rsa.pub; do
-    [[ -f ${pub} ]] && cp -f "${pub}" /etc/apk/keys/
-done
 
 abuild -rK
 
