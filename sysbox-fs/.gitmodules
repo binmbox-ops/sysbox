@@ -1,0 +1,3 @@
+[submodule "bazil"]
+	path = bazil
+	url = ../fuse.git
