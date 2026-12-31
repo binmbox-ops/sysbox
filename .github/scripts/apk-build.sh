@@ -104,6 +104,11 @@ sh -n APKBUILD.validate
 rm -f APKBUILD.validate
 
 mkdir -p "${apk_out}"
+# Point the package repository at a fixed dir so the built apk has a known
+# home regardless of abuild version/user defaults.
+export REPODEST="${repo_dir}/apk-repo"
+mkdir -p "${REPODEST}"
+
 # The throwaway signing key is not installed into the container's trusted
 # keys, so abuild's repository-index signing step fails with "UNTRUSTED
 # signature" AFTER the package itself is built. That step is only needed for
@@ -111,10 +116,17 @@ mkdir -p "${apk_out}"
 # index failure, and take the package it produced.
 abuild -r || true
 
-# abuild writes the apk under $HOME/.local/share/abuild/<pkgname>/<arch>/ or
-# $HOME/packages/<pkgname>/<arch>/ depending on the abuild version/user (and
-# REPODEST may point elsewhere); search the whole filesystem rather than guess.
-apk_file=$(find / -name 'sysbox-*_r*.apk' 2>/dev/null | head -1 || true)
+# abuild writes the apk under $REPODEST/<pkgname>/<arch>/ (abuild >= 3.16) or
+# $HOME/packages/<pkgname>/<arch>/ (older); search both plus the whole
+# filesystem as a last resort.
+apk_file=$(find "${REPODEST}" "${HOME}/packages" / -name 'sysbox-*_r*.apk' 2>/dev/null | head -1 || true)
+if [[ -z ${apk_file} ]]; then
+    # The index-sign failure cleanup can remove the package; rebuild it
+    # directly (rootpkg skips the repository-index step entirely).
+    echo "no apk after abuild -r; rebuilding with abuild rootpkg" >&2
+    abuild rootpkg
+    apk_file=$(find "${REPODEST}" "${HOME}/packages" / -name 'sysbox-*_r*.apk' 2>/dev/null | head -1 || true)
+fi
 if [[ -z ${apk_file} ]]; then
     echo "abuild finished but no apk found anywhere" >&2
     exit 1
