@@ -214,7 +214,7 @@ jobs:
               mkdir -p /home/build
               chown -R build:abuild /home/build /work
               # Generate the throwaway abuild key as root (HOME=/root) and
-              # install its public half into the trusted keys so abuild's
+              # install its public half into the trusted keys so that the
               # repository-index signing step succeeds (the key never leaves
               # the container). Hand the key dir to build afterwards.
               abuild-keygen -a -n
