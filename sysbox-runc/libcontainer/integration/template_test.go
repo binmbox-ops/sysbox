@@ -78,11 +78,10 @@ func newTemplateConfig(p *tParam) *configs.Config {
 	config := &configs.Config{
 		Rootfs: p.rootfs,
 		Capabilities: &configs.Capabilities{
-			Bounding:    linuxCaps,
-			Effective:   linuxCaps,
-			Inheritable: linuxCaps,
-			Permitted:   linuxCaps,
-			Ambient:     linuxCaps,
+			Bounding:  linuxCaps,
+			Effective: linuxCaps,
+			Permitted: linuxCaps,
+			Ambient:   linuxCaps,
 		},
 		Namespaces: configs.Namespaces([]configs.Namespace{
 			{Type: configs.NEWNS},
