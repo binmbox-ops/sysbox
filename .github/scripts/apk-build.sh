@@ -111,22 +111,23 @@ mkdir -p "${REPODEST}"
 
 # The throwaway signing key is not installed into the container's trusted
 # keys, so abuild's repository-index signing step fails with "UNTRUSTED
-# signature" AFTER the package itself is built. That step is only needed for
-# publishing an apk repository, which CI does not do: run abuild, tolerate the
-# index failure, and take the package it produced.
-abuild -r || true
+# signature" AFTER the package itself is built, and its failure cleanup
+# removes the package. That step is only needed for publishing an apk
+# repository, which CI does not do: disable it via abuild.conf and keep the
+# build dirs (-K) so the package survives for retrieval.
+mkdir -p "${HOME}/.config/abuild"
+{
+    cat "${HOME}/.config/abuild/abuild.conf" 2>/dev/null || true
+    printf 'INDEX_SIGN=\n'
+} > "${HOME}/.config/abuild/abuild.conf.new"
+mv -f "${HOME}/.config/abuild/abuild.conf.new" "${HOME}/.config/abuild/abuild.conf"
+
+abuild -rK
 
 # abuild writes the apk under $REPODEST/<pkgname>/<arch>/ (abuild >= 3.16) or
 # $HOME/packages/<pkgname>/<arch>/ (older); search both plus the whole
 # filesystem as a last resort.
 apk_file=$(find "${REPODEST}" "${HOME}/packages" / -name 'sysbox-*_r*.apk' 2>/dev/null | head -1 || true)
-if [[ -z ${apk_file} ]]; then
-    # The index-sign failure cleanup can remove the package; rebuild it
-    # directly (rootpkg skips the repository-index step entirely).
-    echo "no apk after abuild -r; rebuilding with abuild rootpkg" >&2
-    abuild rootpkg
-    apk_file=$(find "${REPODEST}" "${HOME}/packages" / -name 'sysbox-*_r*.apk' 2>/dev/null | head -1 || true)
-fi
 if [[ -z ${apk_file} ]]; then
     echo "abuild finished but no apk found anywhere" >&2
     exit 1
