@@ -296,9 +296,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "Sysbox ${GITHUB_REF_NAME#v}" \
-            --notes-file release/NOTES.md \
+          # The release may already exist (e.g. published manually with extra
+          # assets such as the Flatcar sysext image): create it only when
+          # missing, then upload the built assets onto it.
+          if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release create "${GITHUB_REF_NAME}" \
+              --title "Sysbox ${GITHUB_REF_NAME#v}" \
+              --notes-file release/NOTES.md
+          fi
+          gh release upload "${GITHUB_REF_NAME}" --clobber \
             release/sysbox-runc \
             release/sysbox-fs \
             release/sysbox-mgr \
