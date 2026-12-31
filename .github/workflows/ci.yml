@@ -146,11 +146,14 @@ jobs:
               # Generate the throwaway abuild key as root (HOME=/root) and
               # install its public half into the trusted keys so that the
               # repository-index signing step succeeds (the key never leaves
-              # the container). Hand the key dir to build afterwards.
+              # the container). Hand the key dir to build afterwards, with
+              # the private-key path rewritten to the build user's home.
+              export PACKAGER="GitHub Actions <actions@github.com>"
               abuild-keygen -a -n
               cp /root/.config/abuild/*.rsa.pub /etc/apk/keys/
               mkdir -p /home/build/.config/abuild
               cp /root/.config/abuild/* /home/build/.config/abuild/
+              sed -i 's|/root/.config/abuild/|/home/build/.config/abuild/|' /home/build/.config/abuild/abuild.conf
               chown -R build:abuild /home/build/.config/abuild
               su -p build -c "export HOME=/home/build; bash /work/.github/scripts/apk-build.sh /work/apk-out /work/binaries"
             '

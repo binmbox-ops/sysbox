@@ -112,12 +112,21 @@ mkdir -p "${apk_out}"
 export REPODEST="${repo_dir}/apk-repo"
 mkdir -p "${REPODEST}"
 
+# A stale APKINDEX/.SIGN.* from an earlier run (signed with a different
+# throwaway key) makes abuild refuse the repository with "UNTRUSTED
+# signature" before it even builds; clear them so the build always starts
+# from a clean repository.
+find "${REPODEST}" -name 'APKINDEX.tar.gz' -delete 2>/dev/null || true
+find "${REPODEST}" -name '.SIGN.*' -delete 2>/dev/null || true
+
 abuild -rK
 
 # abuild writes the apk under $REPODEST/<pkgname>/<arch>/ (abuild >= 3.16) or
 # $HOME/packages/<pkgname>/<arch>/ (older); search both plus the whole
-# filesystem as a last resort.
-apk_file=$(find "${REPODEST}" "${HOME}/packages" / -name 'sysbox-*_r*.apk' 2>/dev/null | head -1 || true)
+# filesystem as a last resort. Note: busybox find misbehaves on globs
+# containing '_' ('sysbox-*_r*.apk' matches nothing), so match with separate
+# -name conditions instead.
+apk_file=$(find "${REPODEST}" "${HOME}/packages" / \( -name 'sysbox-*' -a -name '*.apk' -a -name '*r[0-9]*' \) 2>/dev/null | head -1 || true)
 if [[ -z ${apk_file} ]]; then
     echo "abuild finished but no apk found anywhere" >&2
     exit 1
