@@ -2204,9 +2204,22 @@ func encodeIDMapping(idMap []configs.IDMap) ([]byte, error) {
 // such as one that uses nsenter package to bootstrap the container's
 // init process correctly, i.e. with correct namespaces, uid/gid
 // mapping etc.
-func (c *linuxContainer) bootstrapData(cloneFlags uintptr, nsMaps map[configs.NamespaceType]string) (io.Reader, error) {
+func (c *linuxContainer) bootstrapData(cloneFlags uintptr, nsMaps map[configs.NamespaceType]string) (_ io.Reader, Err error) {
 	// create the netlink message
 	r := nl.NewNetlinkRequest(int(InitMsg), 0)
+
+	// Our custom messages cannot bubble up an error using returns, instead
+	// they will panic with the specific error type, netlinkError. In that
+	// case, recover from the panic and return that as an error (CVE-2021-43784).
+	defer func() {
+		if r := recover(); r != nil {
+			if e, ok := r.(netlinkError); ok {
+				Err = e.error
+			} else {
+				panic(r)
+			}
+		}
+	}()
 
 	// write cloneFlags
 	r.AddData(&Int32msg{
@@ -2508,8 +2521,26 @@ func (c *linuxContainer) handleOp(op opReqType, childPid int, reqs []opReq) erro
 		Value: []byte(strings.Join(namespaces, ",")),
 	})
 
+	// Serialize can panic with netlinkError if a message is too large
+	// (CVE-2021-43784); convert the panic into a returned error.
+	bootstrapData, serializeErr := func() (data []byte, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				if e, ok := r.(netlinkError); ok {
+					err = e.error
+				} else {
+					panic(r)
+				}
+			}
+		}()
+		return r.Serialize(), nil
+	}()
+	if serializeErr != nil {
+		return newSystemErrorWithCause(serializeErr, "serializing initHelper bootstrap data")
+	}
+
 	// send the config to the parent process
-	if _, err := io.Copy(parentMsgPipe, bytes.NewReader(r.Serialize())); err != nil {
+	if _, err := io.Copy(parentMsgPipe, bytes.NewReader(bootstrapData)); err != nil {
 		return newSystemErrorWithCause(err, "copying initHelper bootstrap data to pipe")
 	}
 
