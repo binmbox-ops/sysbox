@@ -1,6 +1,20 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## [0.7.3] - 2026-12-31
+### Added
+* Add Alpine Linux package (sysbox-pkgr/alpine): static binaries plus an openrc service, validated on Alpine 3.25; fuse3 declared as a dependency (sysbox-fs requires fusermount3).
+* Add Alpine support to the sysbox setup script (scr/sysbox).
+* Add GitHub Actions release automation: static binaries, sysbox-ce deb (jammy baseline) and Alpine apk packages published on v* tags.
+
+### Security
+* Backport runc fixes: CVE-2021-43784 (netlink Bytemsg.Serialize length overflow), CVE-2022-29162 (inheritable capabilities), CVE-2024-45310 (rootfs MkdirAll path scoping) and CVE-2026-41579 (fd-based /dev initialisation).
+
+### Fixed
+* sysbox-mgr: skip default devices not present in the host (e.g. hosts without tun/configfs), so Sysbox starts instead of failing the preflight check.
+* Split mount options on unquoted commas only (nestybox/sysbox#1071): SELinux MLS contexts such as `context="system_u:object_r:container_file_t:s0:c1,c2"` were split at the comma inside the quotes, producing invalid mount options (EINVAL on overlay mounts). Quote-aware SplitOpts in sysbox-libs/overlayUtils, applied to overlay mount options (sysbox-mgr rootfsCloner, sysbox-runc workdir).
+* sysbox-runc: do not apply the SELinux mount label to binfmt_misc mounts. On SELinux-enabled hosts the kernel rejects a `context=` mount option on non-whitelisted filesystem types (binfmt_misc) mounted inside a user namespace (`selinux_set_mnt_opts()` returns -EACCES), which made every container creation fail; binfmt_misc mounts (added by sysbox-mgr in syscont mode) now get an empty mount label, same as proc/sysfs.
+
 ## [0.7.2] - 2026-11-22
 ### Added
 * Add device-passthrough (GPU and VPN tunneling) support.
