@@ -11,8 +11,8 @@
 # A native musl source-build variant (Alpine go + libseccomp-dev) can be
 # added later; the packaged static glibc binaries run on any Alpine.
 pkgname=sysbox
-pkgver=0.7.2
-pkgrel=1
+pkgver=0.7.3
+pkgrel=0
 pkgdesc="Sysbox container runtime: system containers with systemd and Docker-in-Docker (binmbox-ops fork of nestybox/sysbox 0.7.2)"
 url="https://github.com/binmbox-ops/sysbox"
 arch="x86_64"
@@ -29,10 +29,10 @@ source="sysbox-runc
 	recvtty
 	sysbox.initd
 	README.alpine"
-sha256sums="cc8252565ae97dece7b320271abd0a86c11ff5f29dfdee5f4c6991c14d607ce1  sysbox-runc
-104069dda3bd9927ea837504651b717627b5d3a942105f7325cb2dcff12a98ef  sysbox-fs
-a1022730204ea74c2fa8b8a38a335218865c2dcc41fc9284b7d9d136968c2a32  sysbox-mgr
-b9efebc50c9f6ef9219cb02f0a35cde3b9c87af1dd04598fd2cafcac9898ddfe  recvtty
+sha256sums="90fe948b1411b07edcdc507d1aa028d45eb440acb7847f0f2c210abbf5bfcda9  sysbox-runc
+1dbd2fed1c809eab42ae5a468c375980cdc5a251bbd9706e0419ed13ba349263  sysbox-fs
+8e51691983002eb9a25dba02a9316b48768fd94fcadaf72138888a87ba3d3a94  sysbox-mgr
+216ba851fef67665c289caa384f4924bddeaff060105e15e147b8ddc6404254e  recvtty
 0cc04e23a7acefb2fc214bed01ff3a541e9dce33d815235d25442241503887e1  sysbox.initd
 ae07da1f0f0e813caf18c51aa1f28af9257d781fbafdfd5454d41d0bea63d802  README.alpine"
 
