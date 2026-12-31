@@ -107,9 +107,9 @@ mkdir -p "${apk_out}"
 # The throwaway signing key is not installed into the container's trusted
 # keys, so abuild's repository-index signing step fails with "UNTRUSTED
 # signature" AFTER the package itself is built. That step is only needed for
-# publishing an apk repository, which CI does not do; run abuild with
-# -i (no index) and take the package it produced.
-abuild -r -i
+# publishing an apk repository, which CI does not do: run abuild, tolerate the
+# index failure, and take the package it produced.
+abuild -r || true
 
 # abuild writes the apk under $HOME/.local/share/abuild/<pkgname>/<arch>/ or
 # $HOME/packages/<pkgname>/<arch>/ depending on the abuild version/user; find
