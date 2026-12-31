@@ -580,7 +580,18 @@ func mountToRootfs(m *configs.Mount, config *configs.Config, enableCgroupns bool
 		if err := mkdirall(dest, 0755, config, pipe); err != nil {
 			return err
 		}
-		return mountPropagate(m, rootfs, mountLabel)
+
+		// sysbox-runc: don't apply the SELinux mount label to binfmt_misc
+		// mounts (added by sysbox-mgr in syscont mode). The kernel rejects a
+		// context= mount option on non-whitelisted filesystem types mounted
+		// inside a user namespace (selinux_set_mnt_opts() returns -EACCES),
+		// which would make container creation fail on SELinux-enabled hosts.
+		// Same treatment as the proc/sysfs case above.
+		mntLabel := mountLabel
+		if m.Device == "binfmt_misc" {
+			mntLabel = ""
+		}
+		return mountPropagate(m, rootfs, mntLabel)
 	}
 }
 
