@@ -11,6 +11,23 @@
 # Type "sudo ./sysbox --help". for usage info.
 
 PROGNAME=$(basename $0)
+
+# Pre-flight: this script is a bash script, so bash must be installed; and
+# sysbox-mgr requires rsync at runtime (it verifies the dependency on startup
+# and refuses to run without it). Fail early with an actionable message instead
+# of dying deep inside the setup with a cryptic error. This matters most on
+# minimal distros like Alpine, where bash and rsync are not installed by
+# default: "apk add bash rsync".
+if [[ -z "${BASH_VERSION:-}" ]]; then
+	echo "This script requires bash. Please install it first (e.g., \"apk add bash\" on Alpine, \"apt install bash\" on Debian/Ubuntu)." >&2
+	exit 1
+fi
+
+if ! command -v rsync &> /dev/null; then
+	echo "rsync is required by sysbox-mgr but is not installed. Please install it first (e.g., \"apk add rsync\" on Alpine, \"apt install rsync\" on Debian/Ubuntu)." >&2
+	exit 1
+fi
+
 VERBOSE=1
 TEST_MODE=0
 DEBUG_MODE=0
@@ -95,6 +112,7 @@ function check_distro_support() {
 
 	if [[ "${distro}" != "ubuntu" ]] &&
 			[[ "${distro}" != "debian" ]] &&
+			[[ "${distro}" != "alpine" ]] &&
 			[[ "${distro}" != "centos" ]] &&
 			[[ "${distro}" != "almalinux" ]] &&
 			[[ "${distro}" != "rocky" ]] &&
@@ -159,6 +177,11 @@ function setup_kernel_config() {
 	local kernel_path=$(kernel_header_path $distro)
 
 	if [[ ! -f "${kernel_path}"/.config ]]; then
+      # Make sure the kernel-headers directory exists; on distros that don't
+      # ship kernel-headers by default (e.g., Alpine) it may not be present,
+      # and copying into a non-existing directory would fail.
+      mkdir -p "${kernel_path}"
+
       # Attempt to find kernel config in /boot path.
       if [[ -d /boot ]] && [[ -f /boot/config-$(uname -r) ]]; then
 			cp /boot/config-$(uname -r) "${kernel_path}"/.config
