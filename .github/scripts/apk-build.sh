@@ -112,11 +112,11 @@ mkdir -p "${apk_out}"
 abuild -r || true
 
 # abuild writes the apk under $HOME/.local/share/abuild/<pkgname>/<arch>/ or
-# $HOME/packages/<pkgname>/<arch>/ depending on the abuild version/user; find
-# it rather than guess.
-apk_file=$(find "${HOME}" -name 'sysbox-*_r*.apk' 2>/dev/null | head -1 || true)
+# $HOME/packages/<pkgname>/<arch>/ depending on the abuild version/user (and
+# REPODEST may point elsewhere); search the whole filesystem rather than guess.
+apk_file=$(find / -name 'sysbox-*_r*.apk' 2>/dev/null | head -1 || true)
 if [[ -z ${apk_file} ]]; then
-    echo "abuild finished but no apk found under ${HOME}" >&2
+    echo "abuild finished but no apk found anywhere" >&2
     exit 1
 fi
 cp -f "${apk_file}" "${apk_out}/"
