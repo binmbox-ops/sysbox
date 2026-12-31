@@ -210,6 +210,15 @@ func (m *DeviceMgr) SetupDevices(
 		if err != nil {
 			return nil, fmt.Errorf("failed to discover default device: %s", err)
 		}
+		// If the default device is not available in the host (e.g., /dev/net/tun
+		// on a kernel without the tun module), Discover() returns a nil device.
+		// In that case skip the device instead of failing: creating a device from
+		// a nil specification is meaningless and would abort the setup of every
+		// container on hosts lacking the device.
+		if discoveredDev == nil {
+			logrus.Debugf("Default device not available in the host, skipping it for container %s", cid)
+			continue
+		}
 		if err := m.createDevice(cid, uid, gid, discoveredDev); err != nil {
 			return nil, fmt.Errorf("failed to create default device for container %s: %s", cid, err)
 		}
