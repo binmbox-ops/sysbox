@@ -143,11 +143,15 @@ jobs:
               adduser -D -u 1000 -G abuild build
               mkdir -p /home/build
               chown -R build:abuild /home/build /work
-              # Generate the throwaway abuild key as root and install its
-              # public half into the trusted keys so abuild's repository-index
-              # signing step succeeds (the key never leaves the container).
-              su -p build -c "export HOME=/home/build; abuild-keygen -a -n"
-              cp /home/build/.config/abuild/*.rsa.pub /etc/apk/keys/
+              # Generate the throwaway abuild key as root (HOME=/root) and
+              # install its public half into the trusted keys so abuild's
+              # repository-index signing step succeeds (the key never leaves
+              # the container). Hand the key dir to build afterwards.
+              abuild-keygen -a -n
+              cp /root/.config/abuild/*.rsa.pub /etc/apk/keys/
+              mkdir -p /home/build/.config/abuild
+              cp /root/.config/abuild/* /home/build/.config/abuild/
+              chown -R build:abuild /home/build/.config/abuild
               su -p build -c "export HOME=/home/build; bash /work/.github/scripts/apk-build.sh /work/apk-out /work/binaries"
             '
           ls -l "${out}"
