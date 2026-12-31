@@ -1,0 +1,141 @@
+#
+# Sysbox CI: quick check for pull requests and pushes to release branches.
+#
+# Builds the static binaries and the Alpine apk package only; the sysbox-ce
+# deb package is built exclusively by the release workflow (release.yml,
+# on v* tags) to keep PR feedback fast.
+#
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - 'main'
+      - 'release-*'
+
+permissions:
+  contents: read
+
+env:
+  # The go.mod files require >= 1.24.0 (sysbox-fs: 1.25.0); toolchain
+  # switching handles the rest.
+  GO_VERSION: '1.25.4'
+
+jobs:
+  binaries:
+    name: static binaries (linux/amd64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Set up git identity (ldflags stamp builtBy)
+        run: |
+          git config --global user.name "${GITHUB_ACTOR}"
+          git config --global user.email "${GITHUB_ACTOR}@users.noreply.github.com"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libseccomp-dev git unzip
+
+      - name: Install protoc (protobuf codegen)
+        run: |
+          set -eu
+          # sysbox-ipc generates the gRPC/protobuf Go code at build time
+          # (the generated .pb.go files are not committed); the Makefiles
+          # expect protoc on PATH and its well-known types in
+          # /usr/local/include.
+          protover=21.12
+          curl -fsSLO "https://github.com/protocolbuffers/protobuf/releases/download/v${protover}/protoc-${protover}-linux-x86_64.zip"
+          sudo unzip -q "protoc-${protover}-linux-x86_64.zip" -d /usr/local
+          rm -f "protoc-${protover}-linux-x86_64.zip"
+          # protoc-gen-go / protoc-gen-go-grpc (versions matching what the
+          # sysbox-pkgr/deb jammy image installs).
+          go install github.com/golang/protobuf/protoc-gen-go@latest
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
+          protoc --version
+
+      - name: Build static binaries (sysbox-runc + recvtty, sysbox-fs, sysbox-mgr)
+        # The root Makefile wires the sysbox-ipc codegen prerequisite and
+        # stamps edition/version/commitId/builtAt/builtBy into every binary.
+        run: make sysbox-static-local EDITION="Community Edition (CE)"
+
+      - name: Verify binaries are static
+        run: |
+          set -eu
+          for bin in sysbox-runc/build/amd64/sysbox-runc \
+                     sysbox-fs/build/amd64/sysbox-fs \
+                     sysbox-mgr/build/amd64/sysbox-mgr \
+                     sysbox-runc/contrib/cmd/recvtty/recvtty; do
+            [[ -f ${bin} ]] || { echo "missing ${bin}" >&2; exit 1; }
+            if readelf -l "${bin}" | grep -q INTERP; then
+              echo "${bin} is NOT statically linked" >&2
+              exit 1
+            fi
+          done
+          echo "all binaries are static"
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysbox-binaries
+          path: |
+            sysbox-runc/build/amd64/sysbox-runc
+            sysbox-fs/build/amd64/sysbox-fs
+            sysbox-mgr/build/amd64/sysbox-mgr
+            sysbox-runc/contrib/cmd/recvtty/recvtty
+          if-no-files-found: error
+
+  apk:
+    name: Alpine apk (alpine:3.25)
+    runs-on: ubuntu-latest
+    needs: binaries
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: sysbox-binaries
+          path: binaries
+
+      - name: Build apk in alpine:3.25
+        # abuild refuses to run as root, so the build runs as an unprivileged
+        # user (uid/gid 1000:1000, matching the runner) inside the container.
+        # The ephemeral abuild key is throwaway (never published).
+        run: |
+          set -eu
+          out="${PWD}/apk-out"
+          mkdir -p "${out}"
+          chmod 777 "${out}"
+          docker run --rm \
+            -v "${PWD}:/work" \
+            -w /work \
+            alpine:3.25 \
+            sh -c '
+              set -eu
+              apk add --no-cache abuild alpine-sdk sudo bash coreutils tar findutils
+              adduser -D -u 1000 -G abuild build
+              mkdir -p /home/build
+              chown -R build:abuild /home/build /work
+              su -p build -c "export HOME=/home/build; bash /work/.github/scripts/apk-build.sh /work/apk-out /work/binaries"
+            '
+          ls -l "${out}"
+
+      - name: Upload apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysbox-apk
+          path: apk-out/*.apk
+          if-no-files-found: error
