@@ -34,7 +34,7 @@ sha256sums="cc8252565ae97dece7b320271abd0a86c11ff5f29dfdee5f4c6991c14d607ce1  sy
 a1022730204ea74c2fa8b8a38a335218865c2dcc41fc9284b7d9d136968c2a32  sysbox-mgr
 b9efebc50c9f6ef9219cb02f0a35cde3b9c87af1dd04598fd2cafcac9898ddfe  recvtty
 0cc04e23a7acefb2fc214bed01ff3a541e9dce33d815235d25442241503887e1  sysbox.initd
-2d040f2e5b62f7f726158450f73570379a3802486e267eae6497f6b346fa60aa  README.alpine"
+ae07da1f0f0e813caf18c51aa1f28af9257d781fbafdfd5454d41d0bea63d802  README.alpine"
 
 build() {
 	# Binaries are prebuilt static artifacts; nothing to compile here.
