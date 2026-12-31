@@ -438,7 +438,7 @@ func (l *linuxRootfsInit) Init() error {
 			}
 
 			// Replace the workdir overlayfs mount option with the new workdir.
-			opts := strings.Split(ovfsMntOpts.Opts, ",")
+			opts := overlayUtils.SplitOpts(ovfsMntOpts.Opts)
 			for i, opt := range opts {
 				if strings.HasPrefix(opt, "workdir=") {
 					opts[i] = "workdir=" + newWorkDir

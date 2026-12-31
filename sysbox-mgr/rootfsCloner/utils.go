@@ -24,6 +24,7 @@ import (
 
 	mapset "github.com/deckarep/golang-set"
 	"github.com/nestybox/sysbox-libs/mount"
+	"github.com/nestybox/sysbox-libs/overlayUtils"
 	"github.com/nestybox/sysbox-mgr/internal/overlay"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
@@ -104,7 +105,7 @@ func setupBottomMount(ci *cloneInfo) error {
 
 	// Remember the original upperdir and workdir but replace them with the bottom mount ones
 	tmpOpt := ""
-	for _, opt := range strings.Split(options, ",") {
+	for _, opt := range overlayUtils.SplitOpts(options) {
 		if strings.Contains(opt, "upperdir=") {
 			ci.origRootfsUpperDir = strings.TrimPrefix(opt, "upperdir=")
 			opt = "upperdir=" + diffDir
@@ -117,7 +118,7 @@ func setupBottomMount(ci *cloneInfo) error {
 	options = strings.TrimSuffix(tmpOpt, ",")
 
 	var lowerLayers []string
-	for _, opt := range strings.Split(options, ",") {
+	for _, opt := range overlayUtils.SplitOpts(options) {
 		if strings.Contains(opt, "lowerdir=") {
 			lowerLayers = strings.Split(strings.TrimPrefix(opt, "lowerdir="), ":")
 			break
@@ -251,12 +252,12 @@ func getBottomMountOpt(origRootfsMntInfo *mount.Info, wantOpts []interface{}) (i
 	// workdir options with the new ones.
 
 	currVfsOpts := mapset.NewSet()
-	for _, opt := range strings.Split(origRootfsMntInfo.VfsOpts, ",") {
+	for _, opt := range overlayUtils.SplitOpts(origRootfsMntInfo.VfsOpts) {
 		currVfsOpts.Add(opt)
 	}
 
 	currMntOpts := mapset.NewSet()
-	for _, opt := range strings.Split(origRootfsMntInfo.Opts, ",") {
+	for _, opt := range overlayUtils.SplitOpts(origRootfsMntInfo.Opts) {
 		currMntOpts.Add(opt)
 	}
 
