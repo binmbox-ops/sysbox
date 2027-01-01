@@ -16,13 +16,13 @@ Alpine 3.25 with the linux-virt 7.3.11 kernel.
     rc-service sysbox start
 
 The `sysbox` service starts sysbox-mgr, then sysbox-fs (logs:
-/var/log/sysbox-mgr.log, /var/log/sysbox-fs.log), loads the `tun` and
-`configfs` kernel modules (configfs is mounted at /sys/kernel/config),
+/var/log/sysbox-mgr.log, /var/log/sysbox-fs.log), loads the `fuse`, `tun`
+and `configfs` kernel modules (configfs is mounted at /sys/kernel/config),
 applies the scaling sysctls (inotify, keyring, pid_max), and starts
 BEFORE docker so that "docker --restart" works properly.
 
-Package dependency: `rsync` (sysbox-mgr preflight check), installed
-automatically.
+Package dependencies: `rsync` (sysbox-mgr preflight check) and `fuse3`
+(fusermount3, required by sysbox-fs), installed automatically.
 
 ## Docker configuration
 
@@ -66,15 +66,16 @@ Verify:
 ## Sysbox на Alpine / ядрах без legacy iptables (кратко)
 
 Alpine 3.20+ и ядра linux-virt (7.x) работают с Sysbox при условиях:
-user namespaces включены (`user.max_user_namespaces > 0`), смонтирован
-fuse, загружены модули `tun` и `configfs`. Если ядро без legacy
+user namespaces включены (`user.max_user_namespaces > 0`), модули `fuse`,
+`tun` и `configfs` загружаются сервисом `sysbox` (fuse требуется для
+`/dev/fuse`, без него не стартует sysbox-fs). Если ядро без legacy
 `ip_tables` (только nf_tables, как linux-virt 7.3.x — там вообще нет
 `ip_tables.ko`), то inner docker в системных контейнерах должен
 использовать backend `iptables-nft`: образы со старым legacy iptables
 не запустятся. Готовый рецепт такого образа —
 `sysbox-dockerfiles/ubuntu-noble-systemd-docker-nft` (Ubuntu Noble +
 docker-ce + `update-alternatives iptables-nft`), см. также раздел
-«Kernel / distribution notes» выше. Пакет Alpine тянет `rsync` сам;
+«Kernel / distribution notes» выше. Пакет Alpine тянет `rsync` и `fuse3` сам;
 скрипт `scr/sysbox` на Alpine требует `bash` и `rsync`
 (`apk add bash rsync`) и сам создаёт каталог kernel-headers при
 настройке.

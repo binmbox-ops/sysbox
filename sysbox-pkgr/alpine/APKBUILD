@@ -12,7 +12,7 @@
 # added later; the packaged static glibc binaries run on any Alpine.
 pkgname=sysbox
 pkgver=0.7.5
-pkgrel=0
+pkgrel=1
 pkgdesc="Sysbox container runtime: system containers with systemd and Docker-in-Docker (binmbox-ops fork of nestybox/sysbox 0.7.2)"
 url="https://github.com/binmbox-ops/sysbox"
 arch="x86_64"
@@ -20,6 +20,7 @@ license="Apache-2.0"
 # rsync is required by the sysbox-mgr preflight check.
 # fuse3 is required by sysbox-fs: without fusermount3 the fuse server init
 # fails and containers die with "fuseServer InitWait error" (found on VM).
+# The fuse kernel module is loaded by the openrc service (sysbox.initd).
 # The openrc service is POSIX sh — bash is NOT a runtime dependency.
 depends="rsync fuse3"
 options="!check !strip"
@@ -33,8 +34,8 @@ sha256sums="b8cef13cc1d0cdca96ea293f7a0352d4eff391457a3d3bfcc96768db69cbd4a9  sy
 78efa82dd666edbdd05b4be74345914b5ebbe90cbc1b87fcb7b24422832f2562  sysbox-fs
 0dcd352df49b8f82cf2a25ca1f110d6babcbffcae4196ddbce5f2cb9b69a2137  sysbox-mgr
 f89be576e723a235160466e70df63691a02453d850c0269e61b758bc85fabfe0  recvtty
-0cc04e23a7acefb2fc214bed01ff3a541e9dce33d815235d25442241503887e1  sysbox.initd
-ae07da1f0f0e813caf18c51aa1f28af9257d781fbafdfd5454d41d0bea63d802  README.alpine"
+c15aedf32778b6a702193b7dc891caa32e6d7d72fd3c82b4653ebeaf0fa8d946  sysbox.initd
+7c46f7a7f0dd73c701128aa75022318b3f4169e1e983b315189e1a491e464c4e  README.alpine"
 
 build() {
 	# Binaries are prebuilt static artifacts; nothing to compile here.

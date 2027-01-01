@@ -52,10 +52,15 @@ _wait_gone() {
 start() {
 	mkdir -p /run/sysbox
 
-	# Kernel prerequisites (best effort): tun device for the default
-	# sysbox device, configfs for dummy configfs folders in containers.
+	# Kernel prerequisites (best effort): fuse for sysbox-fs (fusermount3
+	# needs /dev/fuse), tun device for the default sysbox device, configfs
+	# for dummy configfs folders in containers.
+	modprobe fuse 2>/dev/null
 	modprobe tun 2>/dev/null
 	modprobe configfs 2>/dev/null
+	if [ ! -c /dev/fuse ]; then
+		ewarn "sysbox: /dev/fuse is missing; load the fuse module or sysbox-fs will fail"
+	fi
 	if [ ! -d /sys/kernel/config ]; then
 		mount -t configfs none /sys/kernel/config 2>/dev/null
 	fi
