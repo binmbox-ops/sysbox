@@ -25,9 +25,10 @@ permissions:
   contents: read
 
 env:
-  # Same pin as ci.yml; GOTOOLCHAIN switching handles the per-module go
-  # directives (sysbox-fs requires 1.25.0).
-  GO_VERSION: '1.25.4'
+  # gosec latest requires go >= 1.26.7; pinning the setup-go version to a
+  # matching toolchain avoids in-job toolchain downloads (which are flaky).
+  # Newer Go builds the modules' go 1.24/1.25 code fine.
+  GO_VERSION: '1.26.12'
   GO_MODULES: 'sysbox-runc sysbox-fs sysbox-mgr sysbox-ipc'
   TRIVY_VERSION: '0.77.0'
 
@@ -98,11 +99,30 @@ jobs:
             echo "::endgroup::"
           done
 
-      - name: Upload SARIF to the Security tab
+      # One SARIF run per category (upload-sarif rejects duplicates).
+      - name: Upload gosec SARIF (sysbox-runc)
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: sarif
-          category: gosec
+          sarif_file: sarif/gosec-sysbox-runc.sarif
+          category: gosec-runc
+
+      - name: Upload gosec SARIF (sysbox-fs)
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sarif/gosec-sysbox-fs.sarif
+          category: gosec-fs
+
+      - name: Upload gosec SARIF (sysbox-mgr)
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sarif/gosec-sysbox-mgr.sarif
+          category: gosec-mgr
+
+      - name: Upload gosec SARIF (sysbox-ipc)
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sarif/gosec-sysbox-ipc.sarif
+          category: gosec-ipc
 
   trivy:
     name: trivy (deps + config)
@@ -141,8 +161,15 @@ jobs:
             --output /work/sarif/trivy-config.sarif \
             /work
 
-      - name: Upload SARIF to the Security tab
+      # One SARIF run per category (upload-sarif rejects duplicates).
+      - name: Upload trivy SARIF (deps)
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: sarif
-          category: trivy
+          sarif_file: sarif/trivy-fs.sarif
+          category: trivy-fs
+
+      - name: Upload trivy SARIF (config)
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sarif/trivy-config.sarif
+          category: trivy-config
