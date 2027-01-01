@@ -165,7 +165,7 @@ func main() {
 
 	app.Before = func(ctx *cli.Context) error {
 		if path := ctx.GlobalString("log"); path != "" {
-			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0640)
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 			if err != nil {
 				return err
 			}

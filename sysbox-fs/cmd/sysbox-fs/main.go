@@ -267,7 +267,7 @@ func main() {
 			f, err := os.OpenFile(
 				path,
 				os.O_CREATE|os.O_WRONLY|os.O_APPEND,
-				0640,
+				0600,
 			)
 			if err != nil {
 				logrus.Fatalf(
