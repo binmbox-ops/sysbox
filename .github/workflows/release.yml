@@ -378,13 +378,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          # Tags with a suffix (v0.7.6-pre, v0.7.7-rc1, ...) are pre-releases;
+          # plain vX.Y.Z tags are final. "${arr[@]}" on an empty array is safe
+          # under set -u on bash >= 4.4 (the ubuntu runners ship bash 5.x).
+          prerelease_args=()
+          if [[ "${GITHUB_REF_NAME#v}" =~ ^[0-9]+(\.[0-9]+)*- ]]; then
+            prerelease_args+=(--prerelease)
+          fi
           # The release may already exist (e.g. published manually with extra
           # assets such as the Flatcar sysext image): create it only when
           # missing, then upload the built assets onto it.
           if ! gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release create "${GITHUB_REF_NAME}" \
               --title "Sysbox ${GITHUB_REF_NAME#v}" \
-              --notes-file release/NOTES.md
+              --notes-file release/NOTES.md \
+              "${prerelease_args[@]}"
           fi
           gh release upload "${GITHUB_REF_NAME}" --clobber \
             release/sysbox-runc \
