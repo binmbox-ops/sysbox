@@ -2444,6 +2444,24 @@ func formatIDMappings(idMap []configs.IDMap) []byte {
 	return data
 }
 
+// sysbox-runc: initHelperLogLevel returns the log level for the initHelper
+// process dispatched by handleOp(). The container object may have been loaded
+// from state (e.g., by the 'start' command), in which case initProcess is not
+// an *initProcess and the log level is unavailable; fall back to "info" in
+// that case (and when it's empty): an empty log level makes the helper's
+// init() panic on logrus.ParseLevel("") before it can start (see init.go),
+// which would fail every op dispatched this way.
+func (c *linuxContainer) initHelperLogLevel() string {
+	logLevel := "info"
+	if ip, ok := c.initProcess.(*initProcess); ok && ip.process != nil {
+		logLevel = ip.process.LogLevel
+	}
+	if logLevel == "" {
+		logLevel = "info"
+	}
+	return logLevel
+}
+
 // sysbox-runc: handleReqOp handles requests from the container's init process for actions
 // that can't be done by it (e.g., due to lack of permissions, etc.).
 func (c *linuxContainer) handleReqOp(childPid int, reqs []opReq) error {
@@ -2457,7 +2475,7 @@ func (c *linuxContainer) handleReqOp(childPid int, reqs []opReq) error {
 	op := reqs[0].Op
 
 	switch op {
-	case bind, chown, mkdir, overlay, rootfsIDMap, switchDockerDns, sysfs:
+	case bind, chown, mkdir, overlay, rootfsIDMap, switchDockerDns, sysfs, writeDockerDnsResolvconf:
 		return c.handleOp(op, childPid, reqs)
 	default:
 		return newSystemError(fmt.Errorf("invalid opReq type %d", int(op)))
@@ -2483,8 +2501,8 @@ func (c *linuxContainer) handleOp(op opReqType, childPid int, reqs []opReq) erro
 	}
 
 	// create a new initMount command
-	initProc := c.initProcess.(*initProcess).process
-	cmd := c.initHelperCmdTemplate(initProc, childMsgPipe, childLogPipe)
+	logLevel := c.initHelperLogLevel()
+	cmd := c.initHelperCmdTemplate(&Process{LogLevel: logLevel}, childMsgPipe, childLogPipe)
 
 	// Log error messages from the initMount child process
 	go logs.ForwardLogs(parentLogPipe)
@@ -2503,15 +2521,35 @@ func (c *linuxContainer) handleOp(op opReqType, childPid int, reqs []opReq) erro
 	namespaces := []string{}
 
 	switch op {
-	case bind, chown, mkdir, overlay, rootfsIDMap, sysfs:
+	case bind, chown, mkdir, overlay, rootfsIDMap:
 		namespaces = append(namespaces,
 			fmt.Sprintf("mnt:/proc/%d/ns/mnt", childPid),
 			fmt.Sprintf("pid:/proc/%d/ns/pid", childPid),
 		)
 
+	case sysfs:
+		// sysfs superblocks are tagged with the network namespace of the
+		// mounting process, so the helper must also enter the container's
+		// netns; otherwise the sysfs mount is bound to the host's netns
+		// and the container sees the host's network interfaces under
+		// /sys/class/net.
+		namespaces = append(namespaces,
+			fmt.Sprintf("mnt:/proc/%d/ns/mnt", childPid),
+			fmt.Sprintf("pid:/proc/%d/ns/pid", childPid),
+			fmt.Sprintf("net:/proc/%d/ns/net", childPid),
+		)
+
 	case switchDockerDns:
 		namespaces = append(namespaces,
 			fmt.Sprintf("net:/proc/%d/ns/net", childPid),
+		)
+
+	case writeDockerDnsResolvconf:
+		// The resolv.conf update (including the read-only bind remount)
+		// must happen inside the container's mount namespace.
+		namespaces = append(namespaces,
+			fmt.Sprintf("mnt:/proc/%d/ns/mnt", childPid),
+			fmt.Sprintf("pid:/proc/%d/ns/pid", childPid),
 		)
 	}
 

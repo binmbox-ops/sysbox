@@ -634,9 +634,14 @@ func (e *NSenterEvent) SendRequest() error {
 	// Send the config to child process.
 	if _, err := io.Copy(e.parentPipe, bytes.NewReader(r.Serialize())); err != nil {
 		logrus.Warnf("Error copying payload to pipe: %s", err)
-		if !e.Async {
-			e.reaper.nsenterReapReq()
-		}
+		// The parent process is abandoned without a Wait() taking over
+		// for it: hand it to the reaper, which collects only tracked pids,
+		// instead of a process-wide sweep that could steal exec.Cmd
+		// children (e.g. fusermount3; see nestybox/sysbox#1044). Track it
+		// for async events too: their callers only kill the grand-child
+		// (see TerminateRequest), so the parent would leak as a zombie.
+		e.reaper.trackParent(cmd.Process)
+		e.reaper.nsenterReapReq()
 		return errors.New("Error copying payload to pipe")
 	}
 
@@ -648,15 +653,22 @@ func (e *NSenterEvent) SendRequest() error {
 	decoder := json.NewDecoder(e.parentPipe)
 	if err := decoder.Decode(&pid); err != nil {
 		logrus.Warnf("Error receiving first-child pid: %s", err)
-		if !e.Async {
-			e.reaper.nsenterReapReq()
-		}
+		// Same as above: the reaper collects the abandoned parent process
+		// (nestybox/sysbox#1044).
+		e.reaper.trackParent(cmd.Process)
+		e.reaper.nsenterReapReq()
 		return errors.New("Error receiving first-child pid")
 	}
 
 	firstChildProcess, err := os.FindProcess(pid.PidFirstChild)
 	if err != nil {
 		logrus.Warnf("Error finding first-child pid: %s", err)
+		// The parent and the first child are abandoned without any Wait()
+		// taking over for them (the Wait goroutines below never start):
+		// hand them to the reaper so they don't leak as zombies.
+		e.reaper.trackParent(cmd.Process)
+		e.reaper.trackPid(pid.PidFirstChild)
+		e.reaper.nsenterReapReq()
 		return err
 	}
 
@@ -672,6 +684,11 @@ func (e *NSenterEvent) SendRequest() error {
 	process, err := os.FindProcess(pid.Pid)
 	if err != nil {
 		logrus.Warnf("Error finding grand-child pid %d: %s", pid.Pid, err)
+		// The grand-child is abandoned without a Wait() taking over for it
+		// (TerminateRequest only waits on e.Process, which was never set):
+		// hand it to the reaper so it doesn't leak as a zombie.
+		e.reaper.trackPid(pid.Pid)
+		e.reaper.nsenterReapReq()
 		return err
 	}
 	e.Process = process
@@ -693,9 +710,12 @@ func (e *NSenterEvent) SendRequest() error {
 	credMsg := syscall.UnixCredentials(reqCred)
 	if err := syscall.Sendmsg(socket, nil, credMsg, nil, 0); err != nil {
 		logrus.Warnf("Error while sending process credentials to nsenter (%v).", err)
-		if !e.Async {
-			e.reaper.nsenterReapReq()
-		}
+		// For regular events the grand-child is abandoned without a Wait()
+		// taking over for it: hand it to the reaper. (For async events
+		// TerminateRequest() waits on it; if it wins the race the reaper
+		// simply drops the pid on ECHILD.)
+		e.reaper.trackPid(e.Process.Pid)
+		e.reaper.nsenterReapReq()
 		return err
 	}
 
@@ -703,17 +723,15 @@ func (e *NSenterEvent) SendRequest() error {
 	data, err := json.Marshal(*(e.ReqMsg))
 	if err != nil {
 		logrus.Warnf("Error while encoding nsenter payload (%v).", err)
-		if !e.Async {
-			e.reaper.nsenterReapReq()
-		}
+		e.reaper.trackPid(e.Process.Pid)
+		e.reaper.nsenterReapReq()
 		return err
 	}
 	_, err = e.parentPipe.Write(data)
 	if err != nil {
 		logrus.Warnf("Error while writing nsenter payload into pipeline (%v)", err)
-		if !e.Async {
-			e.reaper.nsenterReapReq()
-		}
+		e.reaper.trackPid(e.Process.Pid)
+		e.reaper.nsenterReapReq()
 		return err
 	}
 
@@ -731,6 +749,7 @@ func (e *NSenterEvent) SendRequest() error {
 	}
 
 	if ierr != nil {
+		e.reaper.trackPid(e.Process.Pid)
 		e.reaper.nsenterReapReq()
 		return ierr
 	}
