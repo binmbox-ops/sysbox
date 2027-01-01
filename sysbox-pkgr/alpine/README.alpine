@@ -16,10 +16,17 @@ Alpine 3.25 with the linux-virt 7.3.11 kernel.
     rc-service sysbox start
 
 The `sysbox` service starts sysbox-mgr, then sysbox-fs (logs:
-/var/log/sysbox-mgr.log, /var/log/sysbox-fs.log), loads the `tun` and
-`configfs` kernel modules (configfs is mounted at /sys/kernel/config),
-applies the scaling sysctls (inotify, keyring, pid_max), and starts
-BEFORE docker so that "docker --restart" works properly.
+/var/log/sysbox-mgr.log, /var/log/sysbox-fs.log), applies the scaling
+sysctls (inotify, keyring, pid_max), and starts BEFORE docker so that
+"docker --restart" works properly.
+
+Kernel modules: sysbox requires `fuse`, `tun` and `configfs`. They are
+declared in `/etc/modules-load.d/sysbox.conf` (loaded at boot by the
+OpenRC modules service) and loaded immediately by the package
+post-install hook. On Alpine, FUSE is a kernel module: without it
+`/dev/fuse` does not exist and sysbox-fs cannot initialize containers,
+so installing the `fuse3` userspace package alone is not enough. The
+service mounts configfs at /sys/kernel/config.
 
 Package dependency: `rsync` (sysbox-mgr preflight check), installed
 automatically.
@@ -88,7 +95,8 @@ docker-ce + `update-alternatives iptables-nft`), см. также раздел
 
        apk add abuild
        abuild-keygen -a -n          # throwaway key for local signing
-       cp sysbox-{runc,fs,mgr} recvtty sysbox.initd README.alpine APKBUILD pkgdir/
+       cp sysbox-{runc,fs,mgr} recvtty sysbox.initd sysbox.modules-load \
+          sysbox.post-install README.alpine APKBUILD pkgdir/
        cd pkgdir && abuild -r
 
 3. The package lands in ~/packages/x86_64/sysbox-0.7.2-r0.apk.

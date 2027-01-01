@@ -4,8 +4,10 @@
 # boots). Only run this on a real system: skip chroots and container image
 # builds, where modprobe has no kernel to talk to. apk add must never
 # fail here, so a failed modprobe only prints a warning.
+# fuse: on Alpine (linux-virt and friends) FUSE is a module, and without it
+# /dev/fuse does not exist, so sysbox-fs cannot initialize containers.
 if [ -d /run/openrc ]; then
-	modprobe -a tun configfs 2>/dev/null || \
-		echo "sysbox: could not load kernel modules tun and configfs; they will be loaded at boot" >&2
+	modprobe -a fuse tun configfs 2>/dev/null || \
+		echo "sysbox: could not load kernel modules fuse, tun and configfs; they will be loaded at boot" >&2
 fi
 exit 0
