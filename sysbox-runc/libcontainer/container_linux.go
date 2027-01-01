@@ -2483,8 +2483,15 @@ func (c *linuxContainer) handleOp(op opReqType, childPid int, reqs []opReq) erro
 	}
 
 	// create a new initMount command
-	initProc := c.initProcess.(*initProcess).process
-	cmd := c.initHelperCmdTemplate(initProc, childMsgPipe, childLogPipe)
+	//
+	// sysbox-runc: the container object may have been loaded from state
+	// (e.g., by the 'start' command), in which case initProcess is not an
+	// *initProcess; only the log level is needed from it.
+	var logLevel string
+	if ip, ok := c.initProcess.(*initProcess); ok && ip.process != nil {
+		logLevel = ip.process.LogLevel
+	}
+	cmd := c.initHelperCmdTemplate(&Process{LogLevel: logLevel}, childMsgPipe, childLogPipe)
 
 	// Log error messages from the initMount child process
 	go logs.ForwardLogs(parentLogPipe)

@@ -1539,11 +1539,19 @@ func getDnsNameservers(resolvconf string) ([]string, error) {
 
 // Returns the IP address of the container's default gateway
 func getDefaultRoute() (string, error) {
+	return getDefaultRouteFromPath("/proc/net/route")
+}
+
+// sysbox-runc: getDefaultRouteFromPath returns the default gateway IP
+// address listed in the given route table file (e.g., "/proc/net/route" for
+// the current network namespace, or "/proc/<pid>/net/route" to inspect
+// another process's network namespace without entering it).
+func getDefaultRouteFromPath(path string) (string, error) {
 	var ipStr string
 
-	file, err := os.Open("/proc/net/route")
+	file, err := os.Open(path)
 	if err != nil {
-		return "", newSystemErrorWithCause(err, "opening /proc/net/route")
+		return "", newSystemErrorWithCausef(err, "opening %s", path)
 	}
 	defer file.Close()
 

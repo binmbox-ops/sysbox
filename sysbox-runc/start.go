@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/opencontainers/runc/libcontainer"
+	"github.com/sirupsen/logrus"
 	"github.com/urfave/cli"
 )
 
@@ -32,6 +33,17 @@ your host.`,
 		}
 		switch status {
 		case libcontainer.Created:
+			// sysbox-runc: perform the Docker embedded-DNS aliasing that the
+			// create-time switch could not perform when the container's network
+			// is configured only after task creation (Docker Engine >= 28).
+			// A failure here is not fatal: the container keeps the create-time
+			// (unswitched) DNS configuration, as it would without this fix.
+			// See Sysbox issue #1063.
+			if d, ok := container.(interface{ SwitchDockerDnsAtStart() error }); ok {
+				if err := d.SwitchDockerDnsAtStart(); err != nil {
+					logrus.Warnf("failed to switch the Docker DNS IP at container start: %v", err)
+				}
+			}
 			notifySocket, err := notifySocketStart(context, os.Getenv("NOTIFY_SOCKET"), container.ID())
 			if err != nil {
 				return err
