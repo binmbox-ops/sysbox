@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/opencontainers/runc/libcontainer/configs"
@@ -179,6 +180,12 @@ func (c *linuxContainer) SwitchDockerDnsAtStart() error {
 	// container (in which case the failure is non-fatal: start.go logs it
 	// and the container keeps the unswitched DNS configuration, as it would
 	// without this fix).
+	//
+	// On a read-only container the config's bind source is a sysbox-mgr ro
+	// anchor (an ro bind of the original host file) rather than the original
+	// file itself; dockerDnsResolvconfWriteTarget() resolves it back to the
+	// original file (see resolveRoAnchorSource), since writing through the
+	// anchor fails with EROFS.
 	if err := writeDockerDnsResolvconf(dockerDnsResolvconfWriteTarget(c.config.Mounts, resolvconf), dockerDnsIP, defRoute); err != nil {
 		return err
 	}
@@ -191,14 +198,41 @@ func (c *linuxContainer) SwitchDockerDnsAtStart() error {
 // bind mount when the container config has one and its source is a regular
 // file; otherwise it is the given fallback path (the container's view of
 // the file, reached through /proc/<pid>/root).
+//
+// On a read-only container the bind's source is a sysbox-mgr ro anchor (an
+// ro bind of the original host file; see resolveRoAnchorSource), which is
+// resolved back to the original file -- writing through the anchor itself
+// would fail with EROFS.
 func dockerDnsResolvconfWriteTarget(mounts []*configs.Mount, fallback string) string {
+	return dockerDnsResolvconfWriteTargetResolve(mounts, fallback, resolveRoAnchorSource)
+}
+
+// dockerDnsResolvconfWriteTargetResolve is dockerDnsResolvconfWriteTarget
+// with an injectable ro-anchor resolver (for unit testing).
+func dockerDnsResolvconfWriteTargetResolve(mounts []*configs.Mount, fallback string, resolveAnchor func(string) (string, error)) string {
 	for _, m := range mounts {
 		if m.Destination != "/etc/resolv.conf" || (!m.IsBind() && m.Device != "bind") {
 			continue
 		}
 
-		if fi, err := os.Stat(m.Source); err == nil && fi.Mode().IsRegular() {
-			return m.Source
+		source := m.Source
+
+		if isRoAnchorPath(source) {
+			// Read-only container: resolve the ro anchor back to the
+			// original host file. If that isn't possible, the anchor
+			// (and the container's view of the file) is read-only
+			// anyway: use the fallback and let the caller report the
+			// error (the switch failure is non-fatal, see
+			// SwitchDockerDnsAtStart).
+			resolved, err := resolveAnchor(source)
+			if err != nil || resolved == "" {
+				return fallback
+			}
+			source = resolved
+		}
+
+		if fi, err := os.Stat(source); err == nil && fi.Mode().IsRegular() {
+			return source
 		}
 
 		// The bind's source is missing or not a regular file: writing
@@ -207,6 +241,101 @@ func dockerDnsResolvconfWriteTarget(mounts []*configs.Mount, fallback string) st
 	}
 
 	return fallback
+}
+
+// roAnchorDirName is the name of the directory (under the sysbox-mgr data
+// root, /var/lib/sysbox by default) in which sysbox-mgr creates the
+// per-container read-only "ro anchors" of a read-only container's read-only
+// bind mounts (see roAnchorSubdir and setupRoAnchor() in sysbox-mgr).
+const roAnchorDirName = "ro-anchors"
+
+// hostMountinfoPath is the mountinfo file used to resolve ro anchors; a
+// variable for unit testing.
+var hostMountinfoPath = "/proc/self/mountinfo"
+
+// isRoAnchorPath returns true if path is a sysbox-mgr ro-anchor path
+// (<data-root>/ro-anchors/<container-id>/<sanitized-source>).
+func isRoAnchorPath(path string) bool {
+	return strings.Contains(path, "/"+roAnchorDirName+"/")
+}
+
+// parseMountinfoRoot returns the "root" field of the mountinfo entry whose
+// mount point is mountPoint. For a bind mount the root field holds the path
+// of the bound file within the mount's source filesystem -- for a source
+// filesystem mounted at the host root, that is the original host path.
+// Returns false when no entry with a usable (absolute, non-root) root field
+// exists.
+func parseMountinfoRoot(mountinfo, mountPoint string) (string, bool) {
+	for _, line := range strings.Split(mountinfo, "\n") {
+		// Space-separated fields: 0 mount ID, 1 parent ID, 2 major:minor,
+		// 3 root, 4 mount point, 5 mount options, then optional fields and
+		// the "-" separator -- so the positions above are fixed. Note that
+		// the kernel octal-escapes special characters in paths; anchor
+		// paths (container IDs) contain none.
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		if fields[4] == mountPoint && strings.HasPrefix(fields[3], "/") && fields[3] != "/" {
+			return fields[3], true
+		}
+	}
+	return "", false
+}
+
+// resolveRoAnchorSource resolves a sysbox-mgr ro-anchor path back to the
+// original host source file. The anchor is a read-only bind of that file (so
+// writing through the anchor fails with EROFS), and the anchor's name is a
+// lossy sanitization of the source path, so it can't be reversed; instead,
+// the host's mountinfo reports the bound file's path in the root field of
+// the anchor's mount entry. The resolved path is returned only when it stats
+// to the same device and inode as the anchor -- proving it is the same file
+// even when the source filesystem is not mounted at the host root (where the
+// mountinfo root field would not be the host path).
+func resolveRoAnchorSource(anchor string) (string, error) {
+	data, err := os.ReadFile(hostMountinfoPath)
+	if err != nil {
+		return "", err
+	}
+
+	root, ok := parseMountinfoRoot(string(data), anchor)
+	if !ok {
+		return "", fmt.Errorf("no mountinfo entry with a usable root field for ro-anchor %s", anchor)
+	}
+
+	if err := verifySameFile(anchor, root); err != nil {
+		return "", err
+	}
+
+	return root, nil
+}
+
+// verifySameFile returns an error unless the two paths stat to the same
+// device and inode (i.e., they are the same file).
+func verifySameFile(a, b string) error {
+	stA, err := os.Stat(a)
+	if err != nil {
+		return err
+	}
+	stB, err := os.Stat(b)
+	if err != nil {
+		return err
+	}
+
+	sysA, ok := stA.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot stat %s", a)
+	}
+	sysB, ok := stB.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("cannot stat %s", b)
+	}
+
+	if sysA.Dev != sysB.Dev || sysA.Ino != sysB.Ino {
+		return fmt.Errorf("%s and %s are not the same file", a, b)
+	}
+
+	return nil
 }
 
 // writeDockerDnsResolvconf rewrites the resolv.conf at the given path to
