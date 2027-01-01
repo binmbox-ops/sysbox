@@ -180,12 +180,13 @@ jobs:
           mkdir -p "${HOME}/.local" build/amd64/ubuntu-jammy
           # Gitconfig so the bind-mount above has a real file; the changelog
           # generator falls back to this identity when the source copy carries
-          # no git metadata for the release tag. Always write the release
-          # maintainer identity explicitly: GITHUB_ACTOR can be a bot (with an
-          # email shape that is not a valid noreply address), and a
-          # pre-existing ~/.gitconfig would leak a foreign identity.
-          git config --global user.name "binmbox-ops"
-          git config --global user.email "278851190+binmbox-ops@users.noreply.github.com"
+          # no git metadata for the release tag. Write it directly instead of
+          # via `git config --global`: that would follow GIT_CONFIG_GLOBAL
+          # (set to /dev/null above, a write target git rejects), and a
+          # pre-existing ~/.gitconfig could carry a foreign identity anyway.
+          rm -f "${HOME}/.gitconfig"
+          printf '[user]\n\tname = binmbox-ops\n\temail = 278851190+binmbox-ops@users.noreply.github.com\n' \
+            > "${HOME}/.gitconfig"
           # Build the release-baseline image and run it (jammy + golang:1.22,
           # inner dockerd, dpkg-buildpackage via sysbox-ce/rules; with
           # SYSBOX_PREBUILT_DIR set the container only packages the binaries,
