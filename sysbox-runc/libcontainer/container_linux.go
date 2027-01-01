@@ -2503,10 +2503,22 @@ func (c *linuxContainer) handleOp(op opReqType, childPid int, reqs []opReq) erro
 	namespaces := []string{}
 
 	switch op {
-	case bind, chown, mkdir, overlay, rootfsIDMap, sysfs:
+	case bind, chown, mkdir, overlay, rootfsIDMap:
 		namespaces = append(namespaces,
 			fmt.Sprintf("mnt:/proc/%d/ns/mnt", childPid),
 			fmt.Sprintf("pid:/proc/%d/ns/pid", childPid),
+		)
+
+	case sysfs:
+		// sysfs superblocks are tagged with the network namespace of the
+		// mounting process, so the helper must also enter the container's
+		// netns; otherwise the sysfs mount is bound to the host's netns
+		// and the container sees the host's network interfaces under
+		// /sys/class/net.
+		namespaces = append(namespaces,
+			fmt.Sprintf("mnt:/proc/%d/ns/mnt", childPid),
+			fmt.Sprintf("pid:/proc/%d/ns/pid", childPid),
+			fmt.Sprintf("net:/proc/%d/ns/net", childPid),
 		)
 
 	case switchDockerDns:
