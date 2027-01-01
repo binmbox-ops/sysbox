@@ -1,0 +1,245 @@
+#
+# Sysbox Talos system extension.
+#
+# Builds the static sysbox binaries and the static helpers Talos does not ship
+# (rsync, fusermount3), assembles the Talos system-extension OCI image, and
+# uses Talos' imager to bake that extension into bootable installer assets for
+# the latest Talos and HeimdallOS releases.
+#
+# The extension image is pushed to a throwaway local registry (registry:2 on
+# localhost:5000) on the runner; both Docker and crane (used internally by
+# imager) treat localhost as an insecure/HTTP registry, so no TLS or external
+# registry is involved. Nothing is published anywhere except the workflow
+# artifacts.
+#
+# NOTE: the imager steps require a Docker-capable runner (GitHub's
+# ubuntu-latest has one) and pull the Talos/HeimdallOS installer images from
+# ghcr.io, so they need outbound network access.
+#
+
+name: talos-extension
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'feat/talos-extension'
+      - 'release-*'
+
+permissions:
+  contents: read
+
+env:
+  # The go.mod files require >= 1.24.0 (sysbox-fs: 1.25.0); toolchain
+  # switching handles the rest.
+  GO_VERSION: '1.26.12'
+  # Local registry used to hand the freshly built extension image to imager.
+  EXT_IMAGE: localhost:5000/sysbox-talos-extension
+
+jobs:
+  binaries:
+    name: sysbox static binaries (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Set up git identity (ldflags stamp builtBy)
+        run: |
+          git config --global user.name "${GITHUB_ACTOR}"
+          git config --global user.email "${GITHUB_ACTOR}@users.noreply.github.com"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libseccomp-dev git unzip
+
+      - name: Install protoc (protobuf codegen)
+        run: |
+          set -eu
+          # sysbox-ipc generates the gRPC/protobuf Go code at build time (the
+          # generated .pb.go files are not committed); the Makefiles expect
+          # protoc on PATH and its well-known types in /usr/local/include.
+          protover=21.12
+          curl -fsSLO "https://github.com/protocolbuffers/protobuf/releases/download/v${protover}/protoc-${protover}-linux-x86_64.zip"
+          sudo unzip -q "protoc-${protover}-linux-x86_64.zip" -d /usr/local
+          rm -f "protoc-${protover}-linux-x86_64.zip"
+          go install github.com/golang/protobuf/protoc-gen-go@latest
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
+          protoc --version
+
+      - name: Build static binaries (sysbox-runc + recvtty, sysbox-fs, sysbox-mgr)
+        run: make sysbox-static-local EDITION="Community Edition (CE)"
+
+      - name: Verify binaries are static
+        run: |
+          set -eu
+          for bin in sysbox-runc/build/amd64/sysbox-runc \
+                     sysbox-fs/build/amd64/sysbox-fs \
+                     sysbox-mgr/build/amd64/sysbox-mgr \
+                     sysbox-runc/contrib/cmd/recvtty/recvtty; do
+            [[ -f ${bin} ]] || { echo "missing ${bin}" >&2; exit 1; }
+            if readelf -l "${bin}" | grep -q INTERP; then
+              echo "${bin} is NOT statically linked" >&2
+              exit 1
+            fi
+          done
+          echo "all binaries are static"
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysbox-binaries
+          path: |
+            sysbox-runc/build/amd64/sysbox-runc
+            sysbox-fs/build/amd64/sysbox-fs
+            sysbox-mgr/build/amd64/sysbox-mgr
+            sysbox-runc/contrib/cmd/recvtty/recvtty
+          if-no-files-found: error
+
+  helpers:
+    name: static helpers (rsync, fusermount3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential meson ninja-build pkg-config binutils curl
+
+      - name: Build static rsync + fusermount3
+        # Talos is musl-based with no glibc, so the helpers sysbox needs but
+        # Talos does not ship must be statically linked.
+        run: bash sysbox-pkgr/talos/build-helpers.sh "${PWD}/_helpers-build" "${PWD}/_helpers-out"
+
+      - name: Upload helpers
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysbox-helpers
+          path: |
+            _helpers-out/rsync
+            _helpers-out/fusermount3
+          if-no-files-found: error
+
+  extension:
+    name: extension OCI + boot assets
+    runs-on: ubuntu-latest
+    needs: [binaries, helpers]
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download sysbox binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: sysbox-binaries
+          path: dl/binaries
+
+      - name: Download helpers
+        uses: actions/download-artifact@v4
+        with:
+          name: sysbox-helpers
+          path: dl/helpers
+
+      - name: Flatten into a single bin dir
+        run: |
+          set -eu
+          mkdir -p bin
+          cp dl/binaries/sysbox-runc/build/amd64/sysbox-runc     bin/sysbox-runc
+          cp dl/binaries/sysbox-fs/build/amd64/sysbox-fs         bin/sysbox-fs
+          cp dl/binaries/sysbox-mgr/build/amd64/sysbox-mgr       bin/sysbox-mgr
+          cp dl/binaries/sysbox-runc/contrib/cmd/recvtty/recvtty bin/recvtty
+          cp dl/helpers/_helpers-out/rsync                       bin/rsync
+          cp dl/helpers/_helpers-out/fusermount3                 bin/fusermount3
+          ls -l bin
+
+      - name: Resolve latest Talos and HeimdallOS versions
+        id: vers
+        run: |
+          set -eu
+          talos="$(curl -fsSL https://api.github.com/repos/siderolabs/talos/releases/latest \
+                    | jq -r .tag_name)"
+          # HeimdallOS marks every release as a prerelease, so
+          # releases/latest 404s; take the newest non-draft release instead.
+          heimdall="$(curl -fsSL 'https://api.github.com/repos/HeimdallOS/heimdall/releases?per_page=20' \
+                      | jq -r '[.[] | select(.draft == false)][0].tag_name')"
+          [[ -n "${talos}" && "${talos}" != "null" ]] || { echo "could not resolve Talos version" >&2; exit 1; }
+          [[ -n "${heimdall}" && "${heimdall}" != "null" ]] || { echo "could not resolve HeimdallOS version" >&2; exit 1; }
+          echo "talos=${talos}" >> "${GITHUB_OUTPUT}"
+          echo "heimdall=${heimdall}" >> "${GITHUB_OUTPUT}"
+          echo "Talos: ${talos}   HeimdallOS: ${heimdall}"
+
+      - name: Start local registry
+        run: |
+          set -eu
+          docker run -d -p 5000:5000 --name reg registry:2
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS http://localhost:5000/v2/ >/dev/null
+
+      - name: Build and push the extension OCI image
+        run: |
+          set -eu
+          version="$(tr -d '[:space:]' < VERSION)"
+          bash sysbox-pkgr/talos/build-extension.sh \
+            --bin-dir "${PWD}/bin" \
+            --version "${version}" \
+            --image "${EXT_IMAGE}:${version}" \
+            --push
+
+      - name: Generate Talos boot assets
+        run: |
+          set -eu
+          version="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p out/talos
+          docker run --rm --network host \
+            -v "${PWD}/out/talos:/out" \
+            "ghcr.io/siderolabs/imager:${{ steps.vers.outputs.talos }}" \
+            --arch amd64 \
+            --system-extension-image "${EXT_IMAGE}:${version}" \
+            --output /out
+          # imager runs as root in the container; make the assets readable for
+          # the artifact upload step.
+          sudo chown -R "$(id -u):$(id -g)" out/talos
+
+      - name: Generate HeimdallOS boot assets
+        run: |
+          set -eu
+          version="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p out/heimdall
+          docker run --rm --network host \
+            -v "${PWD}/out/heimdall:/out" \
+            "ghcr.io/heimdallos/imager:${{ steps.vers.outputs.heimdall }}" \
+            --arch amd64 \
+            --system-extension-image "${EXT_IMAGE}:${version}" \
+            --output /out
+          sudo chown -R "$(id -u):$(id -g)" out/heimdall
+
+      - name: Upload Talos boot assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: talos-boot-assets
+          path: out/talos
+          if-no-files-found: error
+
+      - name: Upload HeimdallOS boot assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: heimdall-boot-assets
+          path: out/heimdall
+          if-no-files-found: error
