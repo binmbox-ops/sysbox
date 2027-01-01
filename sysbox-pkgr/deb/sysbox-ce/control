@@ -1,7 +1,7 @@
 Source: sysbox-ce
 Section: admin
 Priority: optional
-Maintainer: Nestybox <contact@nestybox.com>
+Maintainer: binmbox-ops <278851190+binmbox-ops@users.noreply.github.com>
 Build-Depends: debhelper (>= 10~),
                bash,
 Standards-Version: 4.1.4
