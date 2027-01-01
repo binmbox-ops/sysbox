@@ -49,8 +49,11 @@ host_etc="/mnt/host/etc"
 host_os_release="/mnt/host/os-release"
 host_crio_conf_file="${host_etc}/crio/crio.conf"
 host_crio_conf_file_backup="${host_crio_conf_file}.orig"
-host_containerd_conf_file="${host_etc}/containerd/config.toml"
-host_containerd_conf_file_backup="${host_containerd_conf_file}.orig"
+# The host's containerd config file. Resolved at runtime by
+# set_host_containerd_conf_file(), since the location differs on RKE2
+# (issue #1000).
+host_containerd_conf_file=""
+host_containerd_conf_file_backup=""
 host_run="/mnt/host/run"
 host_var_lib="/mnt/host/var/lib"
 host_var_lib_sysbox_deploy_k8s="${host_var_lib}/sysbox-deploy-k8s"
@@ -95,6 +98,10 @@ do_sysbox_update="false"
 do_crio_install="false"  # only set to true if containerd does not support user-namespaces with alternative runtimes.
 do_kubelet_use_crio="false"
 sysbox_install_in_progress="false"
+# Set to true once containerd has been configured for the sysbox-runc
+# runtime, so that the install flow can verify the runtime handler shows
+# up at the kubelet before untainting the node (issue #1068).
+sysbox_containerd_runtime="false"
 
 #
 # CRI-O Installation Functions
@@ -671,12 +678,101 @@ function unconfig_crio_for_sysbox() {
 # Containerd Configuration Functions
 #
 
+function set_host_containerd_conf_file() {
+	if [ -n "${host_containerd_conf_file}" ]; then
+		return 0
+	fi
+
+	# On RKE2 the containerd config file lives under
+	# /var/lib/rancher/rke2/agent/etc/containerd instead of /etc/containerd
+	# (issue #1000).
+	if [ -f "${host_var_lib}/rancher/rke2/agent/etc/containerd/config.toml" ]; then
+		host_containerd_conf_file="${host_var_lib}/rancher/rke2/agent/etc/containerd/config.toml"
+	else
+		host_containerd_conf_file="${host_etc}/containerd/config.toml"
+	fi
+	host_containerd_conf_file_backup="${host_containerd_conf_file}.orig"
+}
+
+function get_containerd_config_version() {
+	# The containerd config version (the top-level 'version' key). Configs
+	# without an explicit version behave as version 2.
+	local version
+	version=$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' \
+		"${host_containerd_conf_file}" | head -1)
+	echo "${version:-2}"
+}
+
+function drop_empty_containerd_tables() {
+	# dasel's delete leaves the (now empty) table headers behind; drop empty
+	# table headers under the given key chain (e.g., the version 2 CRI
+	# section), repeatedly so that parent tables that become empty are also
+	# dropped.
+	local pattern="$1"
+	local tmp="${host_containerd_conf_file}.tmp"
+
+	awk -v pattern="$pattern" '
+	{ line[NR] = $0; kept[NR] = 1 }
+	END {
+		for (iter = 0; iter < 10; iter++) {
+			changed = 0
+			for (i = 1; i <= NR; i++) {
+				if (!kept[i]) continue
+				if (line[i] ~ /^[[:space:]]*\[.*\][[:space:]]*$/ && index(line[i], pattern)) {
+					empty = 1
+					for (j = i + 1; j <= NR; j++) {
+						if (!kept[j]) continue
+						if (line[j] ~ /^[[:space:]]*\[.*\][[:space:]]*$/) break
+						if (line[j] !~ /^[[:space:]]*$/) { empty = 0; break }
+					}
+					if (empty) { kept[i] = 0; changed = 1 }
+				}
+			}
+			if (!changed) break
+		}
+		for (i = 1; i <= NR; i++) if (kept[i]) print line[i]
+	}' "${host_containerd_conf_file}" >"$tmp" && mv "$tmp" "${host_containerd_conf_file}"
+}
+
+function remove_containerd_sysbox_runc_v2_section() {
+	# Remove a sysbox-runc entry left in the version 2 section of a
+	# version 3 config, along with the (now empty) tables around it
+	# (issue #1068).
+	if grep -Eq '^[[:space:]]*\[.*io\.containerd\.grpc\.v1\.cri.*runtimes\.sysbox-runc' "${host_containerd_conf_file}"; then
+		dasel delete -f "${host_containerd_conf_file}" -p toml \
+			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc" || true
+		drop_empty_containerd_tables "io.containerd.grpc.v1.cri"
+		echo "Removed stale sysbox-runc entry from the version 2 section ..."
+	fi
+}
+
 function config_containerd_for_sysbox() {
 	echo "Adding Sysbox to containerd config ..."
+
+	set_host_containerd_conf_file
+
+	if [ ! -f "${host_containerd_conf_file}" ]; then
+		echo "WARNING: containerd config file ${host_containerd_conf_file} not found; cannot configure sysbox-runc" >&2
+		return 1
+	fi
 
 	# Backup the original containerd config if not already backed up
 	if [ ! -f "${host_containerd_conf_file_backup}" ]; then
 		cp "${host_containerd_conf_file}" "${host_containerd_conf_file_backup}"
+	fi
+
+	# Determine the config version: containerd 2.x defaults to config
+	# version 3, which moved the CRI runtimes to a different config section
+	# (issue #1068).
+	local config_version
+	config_version=$(get_containerd_config_version)
+
+	# The CRI plugin config section containerd reads for this version.
+	local cri_prefix
+	if [ "${config_version}" == "3" ]; then
+		cri_prefix="plugins.io\.containerd\.cri\.v1\.runtime"
+	else
+		cri_prefix="plugins.io\.containerd\.grpc\.v1\.cri"
 	fi
 
 	# Determine the correct sysbox-runc path
@@ -685,50 +781,130 @@ function config_containerd_for_sysbox() {
 		sysbox_runc_path="/opt/bin/sysbox-runc"
 	fi
 
-	# Check if sysbox-runc runtime section already exists
-	if grep -q "runtimes.sysbox-runc" "${host_containerd_conf_file}"; then
+	# Check whether the runtime is configured in the section containerd
+	# actually reads. A stale entry in the other section doesn't count, so
+	# nodes set up by earlier installer versions get repaired (issue #1068).
+	local runtime_type
+	runtime_type=$(dasel -n get string -f "${host_containerd_conf_file}" -p toml \
+		-s "${cri_prefix}.containerd.runtimes.sysbox-runc.runtime_type" 2>/dev/null || true)
+
+	if [ -n "${runtime_type}" ] && [ "${runtime_type}" != "null" ]; then
 		echo "sysbox-runc runtime already configured in containerd config"
 	else
 		echo "Configuring sysbox-runc runtime in containerd config ..."
 
+		# Copy SystemdCgroup from the default runtime so that sysbox-runc
+		# uses the same cgroup driver as the kubelet (issue #1068). The
+		# default runtime is 'runc' unless configured otherwise, and its
+		# SystemdCgroup option defaults to false, like containerd does.
+		local default_runtime_name
+		default_runtime_name=$(dasel -n get string -f "${host_containerd_conf_file}" -p toml \
+			-s "${cri_prefix}.containerd.default_runtime_name" 2>/dev/null || true)
+		if [ -z "${default_runtime_name}" ] || [ "${default_runtime_name}" == "null" ]; then
+			default_runtime_name="runc"
+		fi
+
+		local systemd_cgroup
+		systemd_cgroup=$(dasel -n get bool -f "${host_containerd_conf_file}" -p toml \
+			-s "${cri_prefix}.containerd.runtimes.${default_runtime_name}.options.SystemdCgroup" 2>/dev/null || true)
+		if [ "${systemd_cgroup}" != "true" ]; then
+			systemd_cgroup="false"
+		fi
+
 		# Set the runtime_type
 		dasel put string -f "${host_containerd_conf_file}" -p toml \
-			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc.runtime_type" \
+			-s "${cri_prefix}.containerd.runtimes.sysbox-runc.runtime_type" \
 			-v "io.containerd.runc.v2"
 
 		# Set BinaryName option
 		dasel put string -f "${host_containerd_conf_file}" -p toml \
-			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc.options.BinaryName" \
+			-s "${cri_prefix}.containerd.runtimes.sysbox-runc.options.BinaryName" \
 			-v "${sysbox_runc_path}"
 
 		# Set SystemdCgroup option
 		dasel put bool -f "${host_containerd_conf_file}" -p toml \
-			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc.options.SystemdCgroup" \
-			-v true
+			-s "${cri_prefix}.containerd.runtimes.sysbox-runc.options.SystemdCgroup" \
+			-v "${systemd_cgroup}"
+	fi
+
+	# On a version 3 config, drop a stale sysbox-runc entry left in the
+	# version 2 section by an earlier installer version (issue #1068).
+	if [ "${config_version}" == "3" ]; then
+		remove_containerd_sysbox_runc_v2_section
 	fi
 
 	echo "Restarting containerd to apply changes ..."
-	systemctl restart containerd
+	if ! systemctl restart containerd; then
+		echo "WARNING: failed to restart containerd; the config change takes effect on the next containerd restart" >&2
+	fi
+
+	return 0
 }
 
 function unconfig_containerd_for_sysbox() {
 	echo "Removing Sysbox from containerd config ..."
 
-	if [ -f "${host_containerd_conf_file}" ]; then
-		# Check if sysbox-runc runtime configuration exists
-		if grep -q "runtimes.sysbox-runc" "${host_containerd_conf_file}"; then
-			echo "Removing sysbox-runc runtime configuration ..."
+	set_host_containerd_conf_file
 
-			# Delete the entire sysbox-runc runtime section using dasel
-			dasel delete -f "${host_containerd_conf_file}" -p toml \
-				-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc"
-
-			echo "Restarting containerd to apply changes ..."
-			systemctl restart containerd
-		else
-			echo "sysbox-runc runtime not found in containerd config"
-		fi
+	if [ ! -f "${host_containerd_conf_file}" ]; then
+		echo "sysbox-runc runtime not found in containerd config"
+		return 0
 	fi
+
+	local removed="false"
+
+	# The runtime can be in either the version 2 or the version 3 section
+	# (issue #1068); remove it from whichever it's in.
+	if grep -Eq '^[[:space:]]*\[.*io\.containerd\.grpc\.v1\.cri.*runtimes\.sysbox-runc' "${host_containerd_conf_file}"; then
+		echo "Removing sysbox-runc runtime configuration from the version 2 section ..."
+		dasel delete -f "${host_containerd_conf_file}" -p toml \
+			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc"
+		drop_empty_containerd_tables "io.containerd.grpc.v1.cri"
+		removed="true"
+	fi
+
+	if grep -Eq '^[[:space:]]*\[.*io\.containerd\.cri\.v1\.runtime.*runtimes\.sysbox-runc' "${host_containerd_conf_file}"; then
+		echo "Removing sysbox-runc runtime configuration from the version 3 section ..."
+		dasel delete -f "${host_containerd_conf_file}" -p toml \
+			-s "plugins.io\.containerd\.cri\.v1\.runtime.containerd.runtimes.sysbox-runc"
+		drop_empty_containerd_tables "io.containerd.cri.v1.runtime"
+		removed="true"
+	fi
+
+	if [ "${removed}" == "true" ]; then
+		echo "Restarting containerd to apply changes ..."
+		if ! systemctl restart containerd; then
+			echo "WARNING: failed to restart containerd; the config change takes effect on the next containerd restart" >&2
+		fi
+	else
+		echo "sysbox-runc runtime not found in containerd config"
+	fi
+}
+
+function wait_for_sysbox_runtime_handler() {
+	# Wait until the kubelet reports the sysbox-runc runtime handler, so
+	# that the node isn't untainted before sysbox pods can actually be
+	# scheduled with the runtime (issue #1068).
+	local timeout=180
+	local interval=5
+	local elapsed=0
+
+	while true; do
+		local handlers
+		handlers=$(kubectl get node "$NODE_NAME" -o jsonpath='{.status.runtimeHandlers[*].name}' 2>/dev/null || true)
+		if echo "$handlers" | tr ' ' '\n' | grep -qx "sysbox-runc"; then
+			echo "Kubelet reports the sysbox-runc runtime handler."
+			return 0
+		fi
+
+		if [ "${elapsed}" -ge "${timeout}" ]; then
+			echo "ERROR: timed out waiting for the kubelet to report the sysbox-runc runtime handler" >&2
+			return 1
+		fi
+
+		sleep "${interval}"
+		elapsed=$((elapsed + interval))
+	done
 }
 
 #
@@ -1351,7 +1527,11 @@ function main() {
 			fi
 			# Configure containerd for sysbox-runc when using containerd 2.0 with userns support
 			if is_containerd_with_userns; then
-				config_containerd_for_sysbox
+				if config_containerd_for_sysbox; then
+					sysbox_containerd_runtime="true"
+				else
+					echo "WARNING: failed to configure containerd for sysbox-runc" >&2
+				fi
 			fi
 			echo "yes" >${host_var_lib_sysbox_deploy_k8s}/sysbox_installed
 			echo "$os_kernel_release" >${host_var_lib_sysbox_deploy_k8s}/os_kernel_release
@@ -1390,6 +1570,14 @@ function main() {
 			[[ "$do_sysbox_update" == "true" ]] ||
 			[[ "$sysbox_install_in_progress" == "true" ]]; then
 			delete_sysbox_pods
+		fi
+
+		# Make sure the kubelet picked up the sysbox-runc runtime handler
+		# before untainting the node, so that sysbox pods aren't scheduled
+		# on a node where the runtime was never registered (issue #1068).
+		if [[ "${sysbox_containerd_runtime}" == "true" ]] &&
+			[[ "$do_sysbox_install" == "true" || "$do_sysbox_update" == "true" ]]; then
+			wait_for_sysbox_runtime_handler || die "the kubelet did not report the sysbox-runc runtime handler in time"
 		fi
 
 		add_label_to_node "sysbox-runtime=running"
