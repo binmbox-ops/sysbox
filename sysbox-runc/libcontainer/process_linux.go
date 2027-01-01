@@ -648,9 +648,20 @@ func (p *initProcess) registerWithSysboxfs(childPid int) error {
 		}
 	}
 
+	// sysbox-runc: report the init process's start time (clock ticks since
+	// boot) alongside its pid. The start time is invariant across PID
+	// namespaces, so sysbox-fs can use it to identify and verify the init
+	// process even when childPid is relative to a nested PID namespace
+	// (e.g., Talos sandboxd workload isolation).
+	stat, err := system.Stat(childPid)
+	if err != nil {
+		return newSystemErrorWithCausef(err, "getting stat for init process %d", childPid)
+	}
+
 	info := &sysbox.FsRegInfo{
 		Hostname:      c.config.Hostname,
 		Pid:           childPid,
+		StartTime:     stat.StartTime,
 		Uid:           c.config.UidMappings[0].HostID,
 		Gid:           c.config.GidMappings[0].HostID,
 		IdSize:        c.config.UidMappings[0].Size,

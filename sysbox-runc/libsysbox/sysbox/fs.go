@@ -31,6 +31,7 @@ import (
 type FsRegInfo struct {
 	Hostname      string
 	Pid           int
+	StartTime     uint64 // init process start time in clock ticks since boot
 	Uid           int
 	Gid           int
 	IdSize        int
@@ -118,6 +119,7 @@ func (fs *Fs) Register(info *FsRegInfo) error {
 		GidSize:       int32(info.IdSize),
 		ProcRoPaths:   info.ProcRoPaths,
 		ProcMaskPaths: info.ProcMaskPaths,
+		InitStartTime: int64(info.StartTime),
 	}
 
 	if err := sysboxFsGrpc.SendContainerRegistration(data); err != nil {

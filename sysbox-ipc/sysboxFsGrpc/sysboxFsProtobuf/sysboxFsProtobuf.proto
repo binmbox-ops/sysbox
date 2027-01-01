@@ -45,6 +45,13 @@ message ContainerData {
   repeated string ProcRoPaths     = 9;
   repeated string ProcMaskPaths   = 10;
   string Netns                    = 11;
+
+  // Start time of the container's init process, in clock ticks since boot
+  // (field 22 of /proc/<pid>/stat). It is invariant across PID namespaces,
+  // so it allows sysbox-fs to identify (and verify) the init process even
+  // when InitPid is relative to a nested PID namespace (e.g., Talos
+  // sandboxd workload isolation). Zero means "not provided".
+  int64 InitStartTime             = 12;
 }
 
 // Response message sent from sysbox-fs to runC process.

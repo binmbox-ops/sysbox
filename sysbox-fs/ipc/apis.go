@@ -21,6 +21,7 @@ import (
 
 	"github.com/nestybox/sysbox-fs/domain"
 	grpc "github.com/nestybox/sysbox-ipc/sysboxFsGrpc"
+	"github.com/nestybox/sysbox-libs/formatter"
 	grpcCodes "google.golang.org/grpc/codes"
 	grpcStatus "google.golang.org/grpc/status"
 )
@@ -81,11 +82,31 @@ func ContainerRegister(ctx interface{}, data *grpc.ContainerData) error {
 
 	ipcService := ctx.(*ipcService)
 
+	// sysbox-fs: the init pid reported by sysbox-runc may be relative to a
+	// nested pid namespace (e.g., Talos sandboxd workload isolation, where
+	// the k8s stack and the container runtime run inside sandboxd's pid
+	// namespace while sysbox-fs runs in the host pid namespace). Translate
+	// it into the host pid namespace so the daemon operates on the correct
+	// process. On regular hosts this is a validated no-op.
+	initPid, err := resolveHostInitPid(uint32(data.InitPid), data.InitStartTime)
+	if err != nil {
+		return grpcStatus.Errorf(
+			grpcCodes.Internal,
+			"Container %s: %v",
+			formatter.ContainerID{data.Id},
+			err,
+		)
+	}
+	if initPid != uint32(data.InitPid) {
+		logrus.Infof("Container %s: init pid %d (runtime pid namespace) resolved to host pid %d",
+			formatter.ContainerID{data.Id}, data.InitPid, initPid)
+	}
+
 	// Create temporary container struct to be passed as reference to containerDB,
 	// where the matching (real) container will be identified and then updated.
 	cntr := ipcService.css.ContainerCreate(
 		data.Id,
-		uint32(data.InitPid),
+		initPid,
 		data.Ctime,
 		uint32(data.UidFirst),
 		uint32(data.UidSize),
@@ -96,7 +117,7 @@ func ContainerRegister(ctx interface{}, data *grpc.ContainerData) error {
 		ipcService.css,
 	)
 
-	err := ipcService.css.ContainerRegister(cntr)
+	err = ipcService.css.ContainerRegister(cntr)
 	if err != nil {
 		return err
 	}

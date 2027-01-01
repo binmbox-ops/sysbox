@@ -45,6 +45,13 @@ type ContainerData struct {
 	GidSize       int32
 	ProcRoPaths   []string
 	ProcMaskPaths []string
+
+	// InitStartTime is the init process's start time in clock ticks since
+	// boot (field 22 of /proc/<pid>/stat). It is invariant across PID
+	// namespaces, allowing sysbox-fs to verify/resolve the init pid even
+	// when InitPid is relative to a nested PID namespace. Zero means
+	// "not provided".
+	InitStartTime int64
 }
 
 func unixConnect(addr string, t time.Duration) (net.Conn, error) {
@@ -87,6 +94,7 @@ func containerDataToPbData(data *ContainerData) (*pb.ContainerData, error) {
 		GidSize:       data.GidSize,
 		ProcRoPaths:   data.ProcRoPaths,
 		ProcMaskPaths: data.ProcMaskPaths,
+		InitStartTime: data.InitStartTime,
 	}, nil
 }
 
@@ -107,6 +115,7 @@ func pbDatatoContainerData(pbdata *pb.ContainerData) (*ContainerData, error) {
 		GidSize:       pbdata.GidSize,
 		ProcRoPaths:   pbdata.ProcRoPaths,
 		ProcMaskPaths: pbdata.ProcMaskPaths,
+		InitStartTime: pbdata.InitStartTime,
 	}, nil
 }
 

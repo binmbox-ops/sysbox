@@ -19,6 +19,7 @@ package ipc_test
 import (
 	"errors"
 	"io/ioutil"
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -225,7 +226,11 @@ func TestContainerRegister(t *testing.T) {
 	var a1 = args{
 		ctx: ctx,
 		data: &grpc.ContainerData{
-			Id: "c1",
+			// Use the test process's own pid: the resolver must treat it as
+			// an already-valid host pid (no-op translation) since a single
+			// pid namespace is in play here.
+			InitPid: int32(os.Getpid()),
+			Id:      "c1",
 		},
 	}
 
