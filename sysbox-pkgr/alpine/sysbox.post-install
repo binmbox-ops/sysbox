@@ -1,0 +1,11 @@
+#!/bin/sh
+# Post-install hook: load the Sysbox kernel modules right after "apk add
+# sysbox" (the /etc/modules-load.d/sysbox.conf entry covers subsequent
+# boots). Only run this on a real system: skip chroots and container image
+# builds, where modprobe has no kernel to talk to. apk add must never
+# fail here, so a failed modprobe only prints a warning.
+if [ -d /run/openrc ]; then
+	modprobe -a tun configfs 2>/dev/null || \
+		echo "sysbox: could not load kernel modules tun and configfs; they will be loaded at boot" >&2
+fi
+exit 0

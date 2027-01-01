@@ -83,7 +83,7 @@ sum_end=$(grep -n '"$' APKBUILD | awk -F: -v s="${sum_start}" '$1 > s {print $1;
     sed -n "1,$((sum_start - 1))p" APKBUILD
     printf 'sha256sums="'
     first=1
-    for src in sysbox-runc sysbox-fs sysbox-mgr recvtty sysbox.initd README.alpine; do
+    for src in sysbox-runc sysbox-fs sysbox-mgr recvtty sysbox.initd sysbox.modules-load sysbox.post-install README.alpine; do
         [[ -f ${src} ]] || {
             echo "missing source ${src} in ${apkdir}" >&2
             exit 1
