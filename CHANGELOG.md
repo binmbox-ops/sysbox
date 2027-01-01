@@ -1,6 +1,10 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## [0.7.6] - Unreleased
+### Fixed
+* sysbox-fs: close two holes in the nested user-namespace detection added in 0.7.5 ([#1072](https://github.com/nestybox/sysbox/issues/1072), ([#1062](https://github.com/nestybox/sysbox/issues/1062))): the mount/umount requests of a process whose mount namespace is owned by a user namespace nested in the container's are now compared against the owner captured at container registration time, so containers whose init process itself unshares a nested user/mount namespace (e.g., an `unshare -Urm` entrypoint) are detected correctly; and if an nsenter agent still dies before reporting its first-child pid, the request is resumed with CONTINUE (applied by the kernel with the process' own privileges) instead of failing with EINVAL.
+
 ## [0.7.5] - 2027-01-01
 ### Fixed
 * sysbox-fs: resume mount, umount and sysfs/procfs mount requests from processes in nested user namespaces (bubblewrap, `unshare -Urm`, rootless container engines) — they are no longer dispatched to an nsenter agent that cannot join the nested namespaces ([#1072](https://github.com/nestybox/sysbox/issues/1072), [#1062](https://github.com/nestybox/sysbox/issues/1062)).

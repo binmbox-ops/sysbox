@@ -39,6 +39,14 @@ type ContainerIface interface {
 	GidSize() uint32
 	ProcRoPaths() []string
 	ProcMaskPaths() []string
+	// RegistrationNSOwner returns an identifier of the user namespace that
+	// owned the container's mount namespace at container registration time
+	// (e.g., "user:[4026531837]"), or an empty string if it couldn't be
+	// determined. It's the reference for the nested-user-ns detection on the
+	// mount/umount paths: unlike the mount namespace of the container init
+	// process at any later time, it doesn't change when the init process
+	// itself unshares a nested user/mount namespace.
+	RegistrationNSOwner() string
 	InitProc() ProcessIface
 	ExtractInode(path string) (Inode, error)
 	IsMountInfoInitialized() bool
