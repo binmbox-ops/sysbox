@@ -50,11 +50,18 @@ Talos v1.15.0 and supports it).
 
 The [`talos-extension.yml`](../../.github/workflows/talos-extension.yml)
 workflow builds the extension and uses Talos' `imager` to bake it into
-bootable installer assets for the latest Talos and HeimdallOS releases. Run
-the workflow (or let it run on a push to `feat/talos-extension` / `release-*`)
-and download the `talos-boot-assets` / `heimdall-boot-assets` artifacts.
-Install (or upgrade) the node from those installers; the extension is present
-from first boot.
+bootable assets for the pinned Talos and HeimdallOS releases (the versions
+are pinned in the workflow's `env:` block: `TALOS_VERSION`,
+`HEIMDALL_VERSION`, `QEMU_GUEST_AGENT_EXTENSION`). Run the workflow (or let
+it run on a push to `feat/talos-extension` / `release-*`) and download the
+artifacts:
+
+* `talos-nocloud-qcow2` — a ready Talos v1.15.0 **nocloud qcow2** with the
+  extension baked in, for the talos-dev test cluster; see
+  [Custom installer qcow2](#custom-installer-qcow2-talos-dev-test-cluster).
+* `talos-boot-assets` / `heimdall-boot-assets` — the usual imager boot
+  assets (ISO/WIC/PXE/installer image). Install (or upgrade) the node from
+  those installers; the extension is present from first boot.
 
 ### Option B — build it yourself
 
@@ -78,6 +85,55 @@ docker run --rm -v "$PWD/out:/out" ghcr.io/siderolabs/imager:v1.15.0 \
     --system-extension-image ghcr.io/<you>/sysbox-talos-extension:0.8.0 \
     --output /out
 ```
+
+## Custom installer qcow2 (talos-dev test cluster)
+
+The workflow's `installer-qcow2` job produces `talos-nocloud-qcow2`:
+`talos-nocloud-amd64-v1.15.0-sysbox.qcow2` — a Talos **v1.15.0** nocloud disk
+image (the format the talos-dev Proxmox cluster boots from) with two system
+extensions baked into the initramfs:
+
+* `sysbox` (this extension), and
+* `siderolabs/qemu-guest-agent` — the stock Image Factory image the cluster
+  uses ships it and the Proxmox provider waits for the guest agent, so the
+  custom image has to carry it too.
+
+It is built with `imager` using a copy of the built-in
+`nocloud-amd64-1.15.0` profile with `diskFormat: qcow2`
+(`diskFormatOptions: cluster_size=8k`), the same way the Image Factory does
+it. Note that in stdin (`-` profile) mode `imager` ignores the
+`--system-extension-image` flags — the extensions must be listed under
+`input.systemExtensions` in the profile itself (see the workflow).
+
+To test on the talos-dev cluster, download the artifact and point the
+cluster's terraform at it in local-file mode (see the talos-dev README):
+
+```bash
+export TF_VAR_talos_image_local_path=/path/to/talos-nocloud-amd64-v1.15.0-sysbox.qcow2
+export TF_VAR_talos_image_file_name=talos-nocloud-amd64-v1.15.0-sysbox.qcow2
+export TF_VAR_talos_image_sha256=$(sha256sum "$TF_VAR_talos_image_local_path" | cut -d' ' -f1)
+```
+
+The extension services and the CRI runtime handler come from the extension
+rootfs, so after the cluster is recreated the nodes pick them up on first
+boot — no extra machine configuration is needed to start them (see below).
+
+## Extension services and machine configuration
+
+Talos' machined scans `/usr/local/etc/containers/*.yaml` at boot and
+**automatically starts** every extension service it finds (they are
+registered as `ext-<name>`; here `ext-sysbox-mgr` and `ext-sysbox-fs`).
+**No machine configuration is required to start them** — the service specs
+(`entrypoint`, `args`, `restart: always`) ship inside the extension rootfs.
+
+The `ExtensionServiceConfig` machine configuration object (v1alpha1) exists
+only to *feed* configuration to extension services — config files and
+environment variables (e.g. the `multipathd` extension requires one to
+supply `/etc/multipath.conf`). Sysbox needs none: the one piece of
+configuration it has (`--subid-dir=/var/lib/sysbox`) is baked into the
+service spec, because Talos' `/etc` is read-only.
+
+What the machine configuration *is* needed for is the user namespaces below.
 
 ## Machine configuration (user namespaces)
 
