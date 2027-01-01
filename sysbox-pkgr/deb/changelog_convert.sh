@@ -104,9 +104,15 @@ function print_tag_trailer() {
         tag_email=$(git config user.email)
         tag_date=$(date --rfc-2822)
     else
-        tag_author=$(git -C sysbox log -1 --format=%aN v$1)
-        tag_email=$(git -C sysbox log -1 --format=%ae v$1)
-        tag_date=$(git -C sysbox log -1 --format=%aD v$tag)
+        tag_author=$(git -C sysbox log -1 --format=%aN "v$1" 2>/dev/null)
+        tag_email=$(git -C sysbox log -1 --format=%ae "v$1" 2>/dev/null)
+        tag_date=$(git -C sysbox log -1 --format=%aD "v$tag" 2>/dev/null)
+        # Fall back to the configured git identity when the tag's metadata is
+        # unavailable (the release pipeline builds from a source copy without
+        # .git), so the changelog trailer is never empty.
+        [[ -n ${tag_author} ]] || tag_author=$(git config user.name)
+        [[ -n ${tag_email} ]] || tag_email=$(git config user.email)
+        [[ -n ${tag_date} ]] || tag_date=$(date --rfc-2822)
     fi
 
     echo -e "\n -- ${tag_author} <${tag_email}>  ${tag_date}\n"

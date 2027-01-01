@@ -60,6 +60,18 @@ SOURCE_FILES =  sysbox.tgz           \
 
 SOURCES=$(addprefix sources/, $(SOURCE_FILES))
 
+# When SYSBOX_PREBUILT_DIR points at a directory holding prebuilt release
+# binaries (sysbox-runc, sysbox-fs, sysbox-mgr), the build container packages
+# them as-is instead of recompiling from source, so that the deb carries
+# binaries byte-identical to the ones shipped as release assets.
+PREBUILT_BINARIES = sysbox-runc sysbox-fs sysbox-mgr
+
+ifeq ($(SYSBOX_PREBUILT_DIR),)
+PREBUILT_TARGET :=
+else
+PREBUILT_TARGET := sources/prebuilt
+endif
+
 CHOWN:=docker run --rm -v $(CURDIR):/v -w /v alpine chown
 
 DOCKER_BUILD=docker build                              \
@@ -151,7 +163,7 @@ ubuntu-jammy: $(SOURCES)
 	$(CHOWN) -R $(shell id -u):$(shell id -g) build/$(ARCH)/$@
 
 generic: ## Build generic deb package (release purposes)
-generic: $(SOURCES)
+generic: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building generic release package"
 	$(DOCKER_BUILD_RELEASE)
 	$(DOCKER_RUN_RELEASE)
@@ -198,3 +210,15 @@ sources/99-sysbox-sysctl.conf: ../systemd/99-sysbox-sysctl.conf
 sources/50-sysbox-mod.conf: ../systemd/50-sysbox-mod.conf
 	mkdir -p $(@D)
 	cp $< $@
+
+sources/prebuilt:
+	@for bin in $(PREBUILT_BINARIES); do \
+		[ -f "$(SYSBOX_PREBUILT_DIR)/$$bin" ] || { \
+			echo "Missing prebuilt binary: $(SYSBOX_PREBUILT_DIR)/$$bin" >&2; \
+			exit 1; \
+		}; \
+	done
+	mkdir -p $@
+	@for bin in $(PREBUILT_BINARIES); do \
+		install -m 0755 "$(SYSBOX_PREBUILT_DIR)/$$bin" "$@/$$bin"; \
+	done
