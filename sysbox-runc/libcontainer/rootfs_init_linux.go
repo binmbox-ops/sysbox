@@ -81,16 +81,27 @@ func getDir(file string) (string, error) {
 	}
 }
 
+// iptablesTool returns a command for the given iptables tool (e.g.,
+// "iptables-save"), preferring the conventional /usr/sbin and /sbin
+// locations and falling back to a PATH lookup. Minimal hosts (e.g., Talos
+// Linux) ship the iptables tools in /usr/bin only.
+func iptablesTool(tool string, args ...string) *exec.Cmd {
+	name := tool
+	for _, dir := range []string{"/usr/sbin", "/sbin"} {
+		candidate := filepath.Join(dir, tool)
+		if _, err := os.Stat(candidate); err == nil {
+			name = candidate
+			break
+		}
+	}
+
+	return exec.Command(name, args...)
+}
+
 // iptablesRestoreHasWait determines if the version of iptables-restore on the
 // host has "--wait" option.
 func iptablesRestoreHasWait() (bool, error) {
-	var cmd *exec.Cmd
-
-	if _, err := os.Stat("/usr/sbin/iptables"); os.IsNotExist(err) {
-		cmd = exec.Command("/sbin/iptables", "--version")
-	} else {
-		cmd = exec.Command("/usr/sbin/iptables", "--version")
-	}
+	cmd := iptablesTool("iptables", "--version")
 
 	bytes, err := cmd.CombinedOutput()
 	if err != nil {
@@ -215,11 +226,7 @@ func doDockerDnsSwitch(oldDns, newDns string) error {
 	)
 
 	// Get current iptables
-	if _, err := os.Stat("/usr/sbin/iptables-save"); os.IsNotExist(err) {
-		cmd = exec.Command("/sbin/iptables-save")
-	} else {
-		cmd = exec.Command("/usr/sbin/iptables-save")
-	}
+	cmd = iptablesTool("iptables-save")
 
 	cmd.Stdout = &cmdOut
 	cmd.Stderr = &cmdErr
@@ -264,17 +271,12 @@ func doDockerDnsSwitch(oldDns, newDns string) error {
 		return err
 	}
 
-	iptablesRestorePath := "/usr/sbin/iptables-restore"
-	if _, err = os.Stat(iptablesRestorePath); os.IsNotExist(err) {
-		iptablesRestorePath = "/sbin/iptables-restore"
-	}
-
 	if iptablesRestoreHasWait {
 
 		wait := strconv.Itoa(xtablesWait)
 		waitInterval := strconv.Itoa(xtablesWaitInterval)
 
-		cmd = exec.Command(iptablesRestorePath, "--wait", wait, "--wait-interval", waitInterval)
+		cmd = iptablesTool("iptables-restore", "--wait", wait, "--wait-interval", waitInterval)
 		cmd.Stdin = strings.NewReader(iptables)
 
 		if err := cmd.Run(); err != nil {
@@ -297,7 +299,7 @@ func doDockerDnsSwitch(oldDns, newDns string) error {
 
 		for start := time.Now(); time.Since(start) < (time.Duration(xtablesWait) * time.Second); {
 
-			cmd = exec.Command(iptablesRestorePath)
+			cmd = iptablesTool("iptables-restore")
 			cmd.Stdin = strings.NewReader(iptables)
 
 			err := cmd.Run()
