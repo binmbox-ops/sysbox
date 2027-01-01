@@ -620,16 +620,6 @@ func (l *linuxRootfsInit) Init() error {
 			return newSystemErrorWithCause(err, "enabling route_localnet in the container's netns")
 		}
 
-	case writeDockerDnsResolvconf:
-		var roMount *configs.Mount
-		if l.reqs[0].Mount.Destination != "" {
-			roMount = &l.reqs[0].Mount
-		}
-
-		if err := doDockerDnsResolvconfWrite(l.reqs[0].OldDns, l.reqs[0].NewDns, roMount); err != nil {
-			return newSystemErrorWithCausef(err, "Docker DNS resolv.conf switch from %s to %s", l.reqs[0].OldDns, l.reqs[0].NewDns)
-		}
-
 	case overlay:
 		// The mount requests assume that the process cwd is the rootfs directory
 		rootfs := l.reqs[0].Rootfs

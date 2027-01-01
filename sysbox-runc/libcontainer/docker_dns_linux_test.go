@@ -7,6 +7,9 @@ import (
 	"os"
 	"syscall"
 	"testing"
+
+	"github.com/opencontainers/runc/libcontainer/configs"
+	"golang.org/x/sys/unix"
 )
 
 func TestWriteFileInPlace(t *testing.T) {
@@ -48,7 +51,7 @@ func TestWriteFileInPlace(t *testing.T) {
 	}
 }
 
-func TestDoDockerDnsResolvconfWriteAt(t *testing.T) {
+func TestWriteDockerDnsResolvconf(t *testing.T) {
 	dir := t.TempDir()
 	name := dir + "/resolv.conf"
 
@@ -60,8 +63,8 @@ func TestDoDockerDnsResolvconfWriteAt(t *testing.T) {
 		t.Skipf("cannot chown in this environment: %v", err)
 	}
 
-	if err := doDockerDnsResolvconfWriteAt(name, "127.0.0.11", "172.17.0.1", nil); err != nil {
-		t.Fatalf("doDockerDnsResolvconfWriteAt: unexpected error: %v", err)
+	if err := writeDockerDnsResolvconf(name, "127.0.0.11", "172.17.0.1"); err != nil {
+		t.Fatalf("writeDockerDnsResolvconf: unexpected error: %v", err)
 	}
 
 	data, err := os.ReadFile(name)
@@ -85,8 +88,71 @@ func TestDoDockerDnsResolvconfWriteAt(t *testing.T) {
 
 	// A missing file is an error.
 	missing := dir + "/missing"
-	if err := doDockerDnsResolvconfWriteAt(missing, "127.0.0.11", "172.17.0.1", nil); err == nil {
-		t.Error("doDockerDnsResolvconfWriteAt: expected an error for a missing file, got nil")
+	if err := writeDockerDnsResolvconf(missing, "127.0.0.11", "172.17.0.1"); err == nil {
+		t.Error("writeDockerDnsResolvconf: expected an error for a missing file, got nil")
+	}
+}
+
+func TestDockerDnsResolvconfWriteTarget(t *testing.T) {
+	dir := t.TempDir()
+	source := dir + "/resolv.conf"
+	if err := os.WriteFile(source, []byte("nameserver 127.0.0.11\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	notRegular := dir + "/adir"
+	if err := os.Mkdir(notRegular, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	fallback := "/proc/1234/root/etc/resolv.conf"
+
+	resolvBind := func(src string) *configs.Mount {
+		return &configs.Mount{
+			Source:      src,
+			Destination: "/etc/resolv.conf",
+			Device:      "bind",
+			Flags:       unix.MS_BIND,
+		}
+	}
+
+	tests := []struct {
+		name   string
+		mounts []*configs.Mount
+		want   string
+	}{
+		{
+			name:   "bind source is used when it is a regular file",
+			mounts: []*configs.Mount{resolvBind(source)},
+			want:   source,
+		},
+		{
+			name:   "non-bind mount at the destination is ignored",
+			mounts: []*configs.Mount{{Source: "tmpfs", Destination: "/etc/resolv.conf", Device: "tmpfs"}},
+			want:   fallback,
+		},
+		{
+			name:   "missing bind source falls back",
+			mounts: []*configs.Mount{resolvBind(dir + "/missing")},
+			want:   fallback,
+		},
+		{
+			name:   "non-regular bind source falls back",
+			mounts: []*configs.Mount{resolvBind(notRegular)},
+			want:   fallback,
+		},
+		{
+			name:   "no resolv.conf mount falls back",
+			mounts: nil,
+			want:   fallback,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := dockerDnsResolvconfWriteTarget(tt.mounts, fallback); got != tt.want {
+				t.Errorf("dockerDnsResolvconfWriteTarget() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -95,14 +161,13 @@ func TestDoDockerDnsResolvconfWriteAt(t *testing.T) {
 // stay stable (new ones may only be appended).
 func TestOpReqTypeValues(t *testing.T) {
 	for op, want := range map[opReqType]int{
-		bind:                     0,
-		switchDockerDns:          1,
-		chown:                    2,
-		mkdir:                    3,
-		rootfsIDMap:              4,
-		overlay:                  5,
-		sysfs:                    6,
-		writeDockerDnsResolvconf: 7,
+		bind:            0,
+		switchDockerDns: 1,
+		chown:           2,
+		mkdir:           3,
+		rootfsIDMap:     4,
+		overlay:         5,
+		sysfs:           6,
 	} {
 		if int(op) != want {
 			t.Errorf("op %d: got value %d, want %d", op, int(op), want)
