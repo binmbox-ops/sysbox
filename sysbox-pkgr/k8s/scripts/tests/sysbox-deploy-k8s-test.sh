@@ -278,9 +278,106 @@ test_wait_for_sysbox_runtime_handler() {
 	unset SYSBOX_RUNTIME_HANDLER_TIMEOUT KUBECTL_STUB_OUTPUT KUBECTL_STUB_RC
 }
 
+#
+# patch_containerd_conf_template() and remove_containerd_sysbox_runc_tmpl_section():
+# RKE2/k3s template handling (the config file is regenerated from the
+# template on every service start, issue #1000).
+#
+test_containerd_conf_template() {
+	local rc=0
+	local conf_dir="${host_var_lib}/rancher/k3s/agent/etc/containerd"
+	mkdir -p "${conf_dir}"
+	local tmpl="${conf_dir}/config.toml.tmpl"
+
+	# Non-template-managed hosts (e.g., /etc/containerd) are a no-op.
+	host_containerd_conf_file="${host_etc}/containerd/config.toml"
+	host_containerd_conf_file_backup=""
+	rc=0
+	patch_containerd_conf_template || rc=$?
+	assert_rc "non-rancher host: no-op" "${rc}" "0"
+
+	# RKE2/k3s host without a template: warn about the limitation and fail.
+	host_containerd_conf_file="${conf_dir}/config.toml"
+	host_containerd_conf_file_backup="${host_containerd_conf_file}.orig"
+	printf 'version = 3\n' >"${host_containerd_conf_file}"
+	rm -f "${tmpl}" "${tmpl}.sysbox-bak"
+	local err_log="${tmpdir}/tmpl-err.log"
+	rc=0
+	patch_containerd_conf_template 2>"${err_log}" || rc=$?
+	assert_rc "missing template: status 1" "${rc}" "1"
+	if grep -q "ephemeral" "${err_log}"; then
+		echo "PASS: missing template warns about the limitation"
+		pass=$((pass + 1))
+	else
+		echo "FAIL: missing template did not warn"
+		fail=$((fail + 1))
+	fi
+
+	# Template present: the section is appended (version 3 config), a backup
+	# is kept, and rerunning is idempotent.
+	printf 'version = 3\n\n{{ if .AgentConfig }}\n# templated line\n{{ end }}\n' >"${tmpl}"
+	rc=0
+	patch_containerd_conf_template >/dev/null 2>&1 || rc=$?
+	assert_rc "template patched: status 0" "${rc}" "0"
+
+	if grep -q '\[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.sysbox-runc\]' "${tmpl}" &&
+		grep -q 'BinaryName = "/usr/bin/sysbox-runc"' "${tmpl}"; then
+		echo "PASS: v3 sysbox-runc section appended to template"
+		pass=$((pass + 1))
+	else
+		echo "FAIL: v3 sysbox-runc section missing from template"
+		fail=$((fail + 1))
+	fi
+	if [ -f "${tmpl}.sysbox-bak" ] && grep -q "templated line" "${tmpl}.sysbox-bak"; then
+		echo "PASS: template backup kept"
+		pass=$((pass + 1))
+	else
+		echo "FAIL: template backup missing or wrong"
+		fail=$((fail + 1))
+	fi
+
+	# Idempotency: a second run must not duplicate the section.
+	rc=0
+	patch_containerd_conf_template >/dev/null 2>&1 || rc=$?
+	assert_rc "second patch: status 0" "${rc}" "0"
+	local occurrences
+	occurrences=$(grep -c 'runtimes.sysbox-runc\]' "${tmpl}")
+	assert_eq "second patch does not duplicate" "${occurrences}" "1"
+
+	# A template that already carries a user-maintained sysbox-runc section
+	# (no sysbox marker) is left alone.
+	printf 'version = 3\n[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.sysbox-runc]\n  runtime_type = "io.containerd.runc.v2"\n' >"${tmpl}"
+	rm -f "${tmpl}.sysbox-bak"
+	rc=0
+	patch_containerd_conf_template >/dev/null 2>&1 || rc=$?
+	assert_rc "user-managed section: status 0" "${rc}" "0"
+	occurrences=$(grep -c 'runtimes.sysbox-runc\]' "${tmpl}")
+	assert_eq "user-managed section not duplicated" "${occurrences}" "1"
+
+	# Cleanup removes the marked block appended by sysbox, and keeps the
+	# user content around it.
+	printf 'version = 3\n# user content\n' >"${tmpl}"
+	rm -f "${tmpl}.sysbox-bak"
+	patch_containerd_conf_template >/dev/null 2>&1 || true
+	rc=0
+	remove_containerd_sysbox_runc_tmpl_section || rc=$?
+	assert_rc "marked block removed: status 0" "${rc}" "0"
+	if grep -q "user content" "${tmpl}" && ! grep -q "sysbox-runc" "${tmpl}"; then
+		echo "PASS: cleanup keeps user content, drops the appended block"
+		pass=$((pass + 1))
+	else
+		echo "FAIL: cleanup did not restore the template"
+		fail=$((fail + 1))
+	fi
+	rc=0
+	remove_containerd_sysbox_runc_tmpl_section || rc=$?
+	assert_rc "cleanup without marker: status 1" "${rc}" "1"
+}
+
 test_set_host_containerd_conf_file
 test_get_containerd_config_version
 test_config_containerd_for_sysbox
+test_containerd_conf_template
 test_wait_for_sysbox_runtime_handler
 
 echo

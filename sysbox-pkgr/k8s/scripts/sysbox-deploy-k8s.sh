@@ -754,6 +754,149 @@ function remove_containerd_sysbox_runc_v2_section() {
 	fi
 }
 
+# sysbox-runc binary path, adjusted for distributions with a read-only /usr
+# (Flatcar).
+function get_sysbox_runc_path() {
+	local path="/usr/bin/sysbox-runc"
+	if host_flatcar_distro; then
+		path="/opt/bin/sysbox-runc"
+	fi
+	echo "${path}"
+}
+
+# Echo the SystemdCgroup option ("true"/"false") of the default CRI runtime
+# in the containerd config, for the given (dasel-escaped) CRI plugin prefix
+# up to and including the ".containerd" table. The default runtime is 'runc'
+# unless configured otherwise, and its SystemdCgroup option defaults to
+# false, like containerd does (issue #1068).
+function get_default_runtime_systemd_cgroup() {
+	local cri_prefix="$1"
+
+	local default_runtime_name
+	default_runtime_name=$(dasel -n get string -f "${host_containerd_conf_file}" -p toml \
+		-s "${cri_prefix}.default_runtime_name" 2>/dev/null || true)
+	if [ -z "${default_runtime_name}" ] || [ "${default_runtime_name}" == "null" ]; then
+		default_runtime_name="runc"
+	fi
+
+	local systemd_cgroup
+	systemd_cgroup=$(dasel -n get bool -f "${host_containerd_conf_file}" -p toml \
+		-s "${cri_prefix}.runtimes.${default_runtime_name}.options.SystemdCgroup" 2>/dev/null || true)
+	if [ "${systemd_cgroup}" != "true" ]; then
+		systemd_cgroup="false"
+	fi
+
+	echo "${systemd_cgroup}"
+}
+
+# On RKE2/k3s the containerd config file is regenerated from the
+# config.toml.tmpl template in the same directory on every start of the
+# rke2-agent/k3s/k3s-agent service (issue #1000): a config.toml-only edit
+# is ephemeral and doesn't survive a restart. Append the sysbox-runc runtime
+# section to the template as well, so the generated config carries it too.
+#
+# The template is a Go template; appending a standalone TOML table at the end
+# of the file is safe as long as the template doesn't end inside an unclosed
+# template action (rare), and a backup of the original template is kept.
+# A marked block is appended (see the marker comment), so cleanup can remove
+# exactly what was added.
+#
+# This is a no-op on hosts whose config file is not template-managed (e.g.,
+# kubeadm/containerd with /etc/containerd). Return status: 0 if the template
+# carries the sysbox-runc section (already, or appended now), 1 if it is an
+# RKE2/k3s host but the template is missing or couldn't be patched.
+function patch_containerd_conf_template() {
+	local tmpl="${host_containerd_conf_file}.tmpl"
+
+	# Only relevant where the config file is template-managed.
+	case "${host_containerd_conf_file}" in
+	*/rancher/rke2/*|*/rancher/k3s/*)
+		;;
+	*)
+		return 0
+		;;
+	esac
+
+	if [ ! -f "${tmpl}" ]; then
+		echo "WARNING: ${tmpl} not found; on RKE2/k3s the runtime registration in ${host_containerd_conf_file} is ephemeral and will be lost when the service regenerates it" >&2
+		return 1
+	fi
+
+	if grep -q "sysbox-runc" "${tmpl}"; then
+		echo "sysbox-runc runtime already present in ${tmpl}"
+		return 0
+	fi
+
+	# Same section and options as the config.toml edit above, so the
+	# generated config matches the section containerd reads for this version.
+	local config_version
+	config_version=$(get_containerd_config_version)
+
+	local toml_prefix
+	local cri_prefix
+	if [ "${config_version}" == "3" ]; then
+		toml_prefix='plugins."io.containerd.cri.v1.runtime".containerd'
+		cri_prefix="plugins.io\.containerd\.cri\.v1\.runtime"
+	else
+		toml_prefix='plugins."io.containerd.grpc.v1.cri".containerd'
+		cri_prefix="plugins.io\.containerd\.grpc\.v1\.cri"
+	fi
+
+	local sysbox_runc_path
+	sysbox_runc_path=$(get_sysbox_runc_path)
+
+	local systemd_cgroup
+	systemd_cgroup=$(get_default_runtime_systemd_cgroup "${cri_prefix}.containerd")
+
+	# Keep a backup of the original template before appending.
+	if [ ! -f "${tmpl}.sysbox-bak" ]; then
+		cp "${tmpl}" "${tmpl}.sysbox-bak"
+	fi
+
+	{
+		echo ""
+		echo "# MARKER: sysbox-runc runtime section appended by sysbox-deploy-k8s (issue #1000); sysbox cleanup removes this block."
+		echo "[${toml_prefix}.runtimes.sysbox-runc]"
+		echo "  runtime_type = \"io.containerd.runc.v2\""
+		echo ""
+		echo "  [${toml_prefix}.runtimes.sysbox-runc.options]"
+		echo "    BinaryName = \"${sysbox_runc_path}\""
+		echo "    SystemdCgroup = ${systemd_cgroup}"
+	} >>"${tmpl}"
+
+	echo "Appended sysbox-runc runtime section to ${tmpl} ..."
+	return 0
+}
+
+# Remove the sysbox-runc block appended to the config.toml.tmpl template by
+# patch_containerd_conf_template() (marked block: marker comment through end
+# of file), so the runtime doesn't come back when the service regenerates the
+# config on cleanup. Returns 0 if a marked block was removed, 1 otherwise
+# (no template, or no block appended by sysbox -- e.g., a user-maintained
+# section is left alone).
+function remove_containerd_sysbox_runc_tmpl_section() {
+	local tmpl="${host_containerd_conf_file}.tmpl"
+	local marker="MARKER: sysbox-runc runtime section appended by sysbox-deploy-k8s"
+
+	if [ ! -f "${tmpl}" ] || ! grep -q "${marker}" "${tmpl}"; then
+		return 1
+	fi
+
+	# Note: content a user may have appended after the marked block would be
+	# removed as well (the block is expected to run to the end of the file).
+	local marker_line
+	marker_line=$(grep -n "${marker}" "${tmpl}" | head -1 | cut -d: -f1)
+	if head -n "$((marker_line - 1))" "${tmpl}" >"${tmpl}.tmp"; then
+		mv "${tmpl}.tmp" "${tmpl}"
+		echo "Removed sysbox-runc runtime section from ${tmpl} ..."
+		return 0
+	else
+		rm -f "${tmpl}.tmp"
+		echo "WARNING: failed to remove the sysbox-runc section from ${tmpl}" >&2
+		return 1
+	fi
+}
+
 # Configure containerd for the sysbox-runc runtime.
 #
 # Return status:
@@ -795,10 +938,8 @@ function config_containerd_for_sysbox() {
 	fi
 
 	# Determine the correct sysbox-runc path
-	local sysbox_runc_path="/usr/bin/sysbox-runc"
-	if host_flatcar_distro; then
-		sysbox_runc_path="/opt/bin/sysbox-runc"
-	fi
+	local sysbox_runc_path
+	sysbox_runc_path=$(get_sysbox_runc_path)
 
 	# Check whether the runtime is configured in the section containerd
 	# actually reads. A stale entry in the other section doesn't count, so
@@ -813,22 +954,9 @@ function config_containerd_for_sysbox() {
 		echo "Configuring sysbox-runc runtime in containerd config ..."
 
 		# Copy SystemdCgroup from the default runtime so that sysbox-runc
-		# uses the same cgroup driver as the kubelet (issue #1068). The
-		# default runtime is 'runc' unless configured otherwise, and its
-		# SystemdCgroup option defaults to false, like containerd does.
-		local default_runtime_name
-		default_runtime_name=$(dasel -n get string -f "${host_containerd_conf_file}" -p toml \
-			-s "${cri_prefix}.containerd.default_runtime_name" 2>/dev/null || true)
-		if [ -z "${default_runtime_name}" ] || [ "${default_runtime_name}" == "null" ]; then
-			default_runtime_name="runc"
-		fi
-
+		# uses the same cgroup driver as the kubelet (issue #1068).
 		local systemd_cgroup
-		systemd_cgroup=$(dasel -n get bool -f "${host_containerd_conf_file}" -p toml \
-			-s "${cri_prefix}.containerd.runtimes.${default_runtime_name}.options.SystemdCgroup" 2>/dev/null || true)
-		if [ "${systemd_cgroup}" != "true" ]; then
-			systemd_cgroup="false"
-		fi
+		systemd_cgroup=$(get_default_runtime_systemd_cgroup "${cri_prefix}.containerd")
 
 		# Set the runtime_type
 		dasel put string -f "${host_containerd_conf_file}" -p toml \
@@ -851,6 +979,12 @@ function config_containerd_for_sysbox() {
 	if [ "${config_version}" == "3" ]; then
 		remove_containerd_sysbox_runc_v2_section
 	fi
+
+	# On RKE2/k3s the config file is regenerated from config.toml.tmpl on
+	# every service start (issue #1000): make the registration survive the
+	# restart by appending it to the template as well. The config.toml edit
+	# above stays -- it's what containerd reads until the next regeneration.
+	patch_containerd_conf_template || true
 
 	echo "Restarting containerd to apply changes ..."
 	if ! systemctl restart containerd; then
@@ -895,6 +1029,13 @@ function unconfig_containerd_for_sysbox() {
 		dasel delete -f "${host_containerd_conf_file}" -p toml \
 			-s "plugins.io\.containerd\.cri\.v1\.runtime.containerd.runtimes.sysbox-runc"
 		drop_empty_containerd_tables "io.containerd.cri.v1.runtime"
+		removed="true"
+	fi
+
+	# On RKE2/k3s also remove the template block appended at configure time,
+	# so the runtime doesn't come back when the service regenerates the
+	# config (issue #1000).
+	if remove_containerd_sysbox_runc_tmpl_section; then
 		removed="true"
 	fi
 
