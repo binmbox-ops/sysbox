@@ -534,6 +534,20 @@ func (mgr *SysboxMgr) register(regInfo *ipcLib.RegistrationInfo) (*ipcLib.Contai
 	uidMappings := regInfo.UidMappings
 	gidMappings := regInfo.GidMappings
 
+	// The netns path reported by sysbox-runc may carry a pid relative to a
+	// nested pid namespace (e.g. Talos sandboxd workload isolation, where the
+	// k8s stack and the runtime run inside sandboxd's pid namespace while
+	// sysbox-mgr runs in the host pid namespace). Translate it to the host pid
+	// namespace before it is stored or stat()-ed; on regular hosts this is a
+	// validated no-op. The userns path is passed back to sysbox-runc verbatim
+	// (it resolves it within its own pid namespace), so it is left untouched.
+	// Resolve ahead of ctLock so the procfs scan is not held under the lock.
+	netns, err := linuxUtils.ResolveNsPath(netns)
+	if err != nil {
+		return nil, fmt.Errorf("unable to resolve netns path %q for container %s: %v",
+			regInfo.Netns, formatter.ContainerID{id}, err)
+	}
+
 	// Compute the removal-watch path before taking ctLock: it may query Docker
 	// and must not be held across the global lock, or concurrent registrations
 	// would serialize behind it (e.g. when restoring many containers at once).
@@ -660,6 +674,16 @@ func (mgr *SysboxMgr) update(updateInfo *ipcLib.UpdateInfo) error {
 	uidMappings := updateInfo.UidMappings
 	gidMappings := updateInfo.GidMappings
 	rootfsUidShiftType := updateInfo.RootfsUidShiftType
+
+	// Translate a nested-pid-namespace netns path (see register()) to the host
+	// pid namespace before it is stat()-ed. The userns path is passed back to
+	// sysbox-runc verbatim, so it is left untouched. Resolve ahead of ctLock so
+	// the procfs scan is not held under the lock.
+	netns, err := linuxUtils.ResolveNsPath(netns)
+	if err != nil {
+		return fmt.Errorf("unable to resolve netns path %q for container %s: %v",
+			updateInfo.Netns, formatter.ContainerID{id}, err)
+	}
 
 	mgr.ctLock.Lock()
 	defer mgr.ctLock.Unlock()

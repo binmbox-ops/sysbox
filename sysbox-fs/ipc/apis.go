@@ -22,6 +22,7 @@ import (
 	"github.com/nestybox/sysbox-fs/domain"
 	grpc "github.com/nestybox/sysbox-ipc/sysboxFsGrpc"
 	"github.com/nestybox/sysbox-libs/formatter"
+	"github.com/nestybox/sysbox-libs/linuxUtils"
 	grpcCodes "google.golang.org/grpc/codes"
 	grpcStatus "google.golang.org/grpc/status"
 )
@@ -70,7 +71,23 @@ func ContainerPreRegister(ctx interface{}, data *grpc.ContainerData) error {
 
 	ipcService := ctx.(*ipcService)
 
-	err := ipcService.css.ContainerPreRegister(data.Id, data.Netns)
+	// The netns path reported by sysbox-runc may be relative to a nested pid
+	// namespace (e.g., Talos sandboxd workload isolation, where the k8s stack
+	// and the container runtime run inside sandboxd's pid namespace while
+	// sysbox-fs runs in the host pid namespace). Translate it into the host pid
+	// namespace so netns-inode tracking stats the correct process; on regular
+	// hosts this is a validated no-op.
+	netns, err := linuxUtils.ResolveNsPath(data.Netns)
+	if err != nil {
+		return grpcStatus.Errorf(
+			grpcCodes.Internal,
+			"Container %s: %v",
+			formatter.ContainerID{data.Id},
+			err,
+		)
+	}
+
+	err = ipcService.css.ContainerPreRegister(data.Id, netns)
 	if err != nil {
 		return err
 	}
