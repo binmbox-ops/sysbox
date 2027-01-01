@@ -1,0 +1,148 @@
+#
+# Security scans: gosec SAST, govulncheck (Go vulnerability check), Trivy
+# (dependency + config scanning).
+#
+# Results are uploaded as SARIF to the Security tab. Scans never fail the
+# build on findings (owner directive: findings are triaged first, fixes
+# follow) — the Security tab and this run's logs are the source of truth.
+#
+
+name: security
+
+on:
+  pull_request:
+    branches:
+      - 'main'
+      - 'release-*'
+  push:
+    branches:
+      - 'main'
+      - 'release-*'
+  schedule:
+    - cron: '53 4 * * 1'
+
+permissions:
+  contents: read
+
+env:
+  # Same pin as ci.yml; GOTOOLCHAIN switching handles the per-module go
+  # directives (sysbox-fs requires 1.25.0).
+  GO_VERSION: '1.25.4'
+  GO_MODULES: 'sysbox-runc sysbox-fs sysbox-mgr sysbox-ipc'
+  TRIVY_VERSION: '0.77.0'
+
+jobs:
+  gosec-govulncheck:
+    name: gosec SAST + govulncheck
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libseccomp-dev git unzip
+
+      - name: Install protoc (protobuf codegen)
+        # Same steps as ci.yml: the sysbox-ipc gRPC/protobuf Go code is
+        # generated at build time; without it the runc/fs/mgr packages that
+        # import it cannot be loaded for analysis.
+        run: |
+          set -eu
+          protover=21.12
+          curl -fsSLO "https://github.com/protocolbuffers/protobuf/releases/download/v${protover}/protoc-${protover}-linux-x86_64.zip"
+          sudo unzip -q "protoc-${protover}-linux-x86_64.zip" -d /usr/local
+          rm -f "protoc-${protover}-linux-x86_64.zip"
+          go install github.com/golang/protobuf/protoc-gen-go@latest
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
+          protoc --version
+
+      - name: Generate sysbox-ipc protobuf code
+        run: make sysbox-ipc
+
+      - name: Install scanners
+        run: |
+          go install github.com/securego/gosec/v2/cmd/gosec@latest
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
+
+      - name: Run gosec (SARIF per module)
+        # -no-fail: findings go to SARIF; triage happens before fixes.
+        run: |
+          set -eu
+          mkdir -p sarif
+          for mod in ${GO_MODULES}; do
+            echo "::group::gosec ${mod}"
+            (cd "${mod}" && gosec -no-fail -fmt sarif -out "../sarif/gosec-${mod}.sarif" ./...) || true
+            echo "::endgroup::"
+          done
+          ls -l sarif
+
+      - name: Run govulncheck per module
+        run: |
+          set -uo pipefail
+          for mod in ${GO_MODULES}; do
+            echo "::group::govulncheck ${mod}"
+            (cd "${mod}" && govulncheck ./...) || echo "::warning::govulncheck exited non-zero in ${mod} (vulnerabilities found or load error — see the log above)"
+            echo "::endgroup::"
+          done
+
+      - name: Upload SARIF to the Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sarif
+          category: gosec
+
+  trivy:
+    name: trivy (deps + config)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Trivy fs scan (go.mod dependency vulnerabilities)
+        # --exit-code 0 keeps the job green; findings land in SARIF.
+        run: |
+          set -eu
+          mkdir -p sarif
+          docker run --rm \
+            -v "${PWD}:/work" \
+            -w /work \
+            "aquasec/trivy:${TRIVY_VERSION}" fs \
+            --scanners vuln \
+            --exit-code 0 \
+            --format sarif \
+            --output /work/sarif/trivy-fs.sarif \
+            /work
+
+      - name: Trivy config scan (Dockerfiles, k8s manifests, IaC)
+        run: |
+          set -eu
+          docker run --rm \
+            -v "${PWD}:/work" \
+            -w /work \
+            "aquasec/trivy:${TRIVY_VERSION}" config \
+            --exit-code 0 \
+            --format sarif \
+            --output /work/sarif/trivy-config.sarif \
+            /work
+
+      - name: Upload SARIF to the Security tab
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sarif
+          category: trivy

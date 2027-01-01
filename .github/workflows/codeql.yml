@@ -1,0 +1,46 @@
+#
+# CodeQL code scanning for the Go sources.
+#
+# Findings land in the Security tab; the analysis itself does not fail the
+# build (owner directive: findings are triaged before any fix).
+#
+
+name: codeql
+
+on:
+  pull_request:
+    branches:
+      - 'main'
+      - 'release-*'
+  push:
+    branches:
+      - 'main'
+      - 'release-*'
+  schedule:
+    - cron: '31 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: analyze (go)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: go
+          # The protobuf-dependent packages cannot be built without codegen;
+          # build-mode none extracts what is analyzable from the sources.
+          build-mode: none
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
