@@ -103,14 +103,29 @@ func (u *umountSyscallInfo) process() (*sysResponse, error) {
 		info := mip.GetInfo(u.Target)
 
 		switch info.FsType {
-		case "proc":
-			// Sysbox-fs emulates all new procfs mounts inside the container by
-			// mounting the kernel's procfs and the mounting sysbox-fs on
-			// portions of procfs (e.g., proc/sys, proc/uptime, etc.)
-			logrus.Debugf("Processing procfs unmount: %v", u)
-			return u.processUmount(mip)
+		case "proc", "sysfs":
+			// A new procfs/sysfs mount from a process whose mount namespace
+			// is owned by a user namespace different from the container's is
+			// resumed with CONTINUE (see nestybox/sysbox#1062), so the kernel
+			// mounts it with the process' own privileges. The kernel makes
+			// such a mount visible as a base proc/sysfs mount (FsType proc or
+			// sysfs, Root "/"), and an unmount of it lands here. The same
+			// limitation as for mounts applies: an nsenter agent dispatched
+			// to perform the unmount can't enter the process' namespaces, so
+			// resume the unmount with CONTINUE as well.
+			if initProc := u.cntr.InitProc(); initProc != nil &&
+				mountRequestFromNestedUserNSCached(u.pid, initProc.Pid(), info.FsType+" unmount", containerUserNSCache) {
+				return u.tracer.createContinueResponse(u.reqId), nil
+			}
 
-		case "sysfs":
+			if info.FsType == "proc" {
+				// Sysbox-fs emulates all new procfs mounts inside the container by
+				// mounting the kernel's procfs and the mounting sysbox-fs on
+				// portions of procfs (e.g., proc/sys, proc/uptime, etc.)
+				logrus.Debugf("Processing procfs unmount: %v", u)
+				return u.processUmount(mip)
+			}
+
 			// For sysfs we do something similar to procfs.
 			logrus.Debugf("Processing sysfs unmount: %v", u)
 			return u.processUmount(mip)

@@ -182,8 +182,8 @@ func TestMountRemountDirectError(t *testing.T) {
 }
 
 // An authorized remount requested by a process whose mount namespace is
-// owned by a user namespace nested in the container's can't be dispatched to
-// an nsenter agent (the agent can't enter the process' namespaces); it must
+// owned by a user namespace different from the container's can't be dispatched
+// to an nsenter agent (the agent can't enter the process' namespaces); it must
 // be resumed with CONTINUE instead (nestybox/sysbox#1072).
 func TestMountRemountNestedUserNSContinue(t *testing.T) {
 	pid := startNestedNSHelper(t)
@@ -212,6 +212,24 @@ func TestMountProcNestedUserNSContinue(t *testing.T) {
 	want := m.tracer.createContinueResponse(m.reqId)
 	if err != nil || !reflect.DeepEqual(got, want) || len(nss.reqs) != 0 || svc.parses != 1 {
 		t.Fatalf("nested-user-ns procfs mount not resumed with CONTINUE: response=%+v error=%v nsenter-requests=%d parses=%d",
+			got, err, len(nss.reqs), svc.parses)
+	}
+}
+
+// The same holds for new sysfs mounts (nestybox/sysbox#1062): the nsenter
+// agent that builds the sysfs mount can't enter the namespaces of a process
+// whose mount namespace is owned by a user namespace different from the
+// container's; resume the mount with CONTINUE instead.
+func TestMountSysfsNestedUserNSContinue(t *testing.T) {
+	pid := startNestedNSHelper(t)
+	m, svc := dispatchRequest(0, "sysfs")
+	m.pid = uint32(pid)
+	nss := m.tracer.service.nss.(*dispatchNSenter)
+
+	got, err := m.process()
+	want := m.tracer.createContinueResponse(m.reqId)
+	if err != nil || !reflect.DeepEqual(got, want) || len(nss.reqs) != 0 || svc.parses != 1 {
+		t.Fatalf("nested-user-ns sysfs mount not resumed with CONTINUE: response=%+v error=%v nsenter-requests=%d parses=%d",
 			got, err, len(nss.reqs), svc.parses)
 	}
 }

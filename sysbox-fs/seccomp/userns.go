@@ -19,6 +19,8 @@ package seccomp
 import (
 	"fmt"
 	"os"
+	"sync"
+	"syscall"
 
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
@@ -58,9 +60,8 @@ func userNSOfMountNS(nsPath string) (string, error) {
 }
 
 // inNestedUserNS reports whether the mount namespace of the process with the
-// given pid is owned by a user namespace other than the one that owns the
-// container init process' mount namespace; i.e., whether the process runs
-// inside a user namespace nested in the container's.
+// given pid is owned by a user namespace different from the one that owns
+// the container init process' mount namespace.
 //
 // The reference is the container init process' mount namespace, not the one
 // sysbox-fs itself runs in: sysbox-fs is a host daemon running in the host's
@@ -68,11 +69,12 @@ func userNSOfMountNS(nsPath string) (string, error) {
 // (sysbox-runc always creates one) and its mount namespace is owned by that
 // user namespace. Comparing a container process against sysbox-fs' own
 // namespaces would therefore report every ordinary container process as
-// nested.
+// different from the container's.
 //
-// Processes sandboxed with tools like bubblewrap or rootless container
-// engines run in a user namespace nested in the container's, typically
-// together with a new mount namespace owned by that nested user namespace.
+// The typical (though not the only) case where this happens is a process
+// sandboxed with tools like bubblewrap or rootless container engines: it runs
+// in a user namespace nested in the container's, typically together with a
+// new mount namespace owned by that nested user namespace.
 // For those processes, the nsenter agents that sysbox-fs dispatches to
 // perform operations on their behalf can't succeed: after joining the nested
 // user namespace, an agent no longer has the privileges needed to enter the
@@ -81,6 +83,96 @@ func userNSOfMountNS(nsPath string) (string, error) {
 // nestybox/sysbox#1072).
 func inNestedUserNS(pid uint32, containerPid uint32) (bool, error) {
 	return inNestedUserNSWith(pid, containerPid, userNSOfMountNS)
+}
+
+// mountNSOwnerCache memoizes the user-ns owner of a process' mount
+// namespace, keyed by pid.
+//
+// The nested-user-ns check that guards the mount/umount hot path resolves
+// the mount-ns owner of both the requesting process and the container init
+// process on every request. The container init's mount namespace never
+// changes while it is alive, and most processes never unshare their mount
+// namespace, so the owner of their mount namespace is stable too; caching
+// removes one open+ioctl+readlink from each of those per-request paths.
+//
+// An entry is validated by re-stat-ing the cached pid's mount-ns file: it
+// must still be the same mount namespace (device/inode), i.e. the pid has
+// not been reused or the process has not unshared a new mount namespace.
+// Entries whose mount-ns file can't be stat'ed are dropped, so a failed
+// lookup falls back to re-resolving the owner.
+type mountNSOwnerCache struct {
+	mu      sync.Mutex
+	entries map[uint32]*mountNSOwnerEntry
+}
+
+// mountNSOwnerEntry is a cached mount-ns owner together with the identity of
+// the mount namespace it was resolved from.
+type mountNSOwnerEntry struct {
+	owner string
+	dev   uint64
+	ino   uint64
+}
+
+func newMountNSOwnerCache() *mountNSOwnerCache {
+	return &mountNSOwnerCache{entries: map[uint32]*mountNSOwnerEntry{}}
+}
+
+// owner returns the user-ns owner of the mount namespace of the given pid,
+// looking it up in the cache first and re-resolving it if the cached entry
+// is no longer valid.
+func (c *mountNSOwnerCache) owner(pid uint32) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if entry, ok := c.entries[pid]; ok {
+		if st, err := statNamespace(fmt.Sprintf("/proc/%d/ns/mnt", pid)); err == nil {
+			if sameNamespace(entry, st) {
+				return entry.owner, nil
+			}
+		}
+		delete(c.entries, pid)
+	}
+
+	owner, err := userNSOfMountNS(fmt.Sprintf("/proc/%d/ns/mnt", pid))
+	if err != nil {
+		return "", err
+	}
+
+	if st, err := statNamespace(fmt.Sprintf("/proc/%d/ns/mnt", pid)); err == nil {
+		c.entries[pid] = &mountNSOwnerEntry{
+			owner: owner,
+			dev:   st.dev,
+			ino:   st.ino,
+		}
+	}
+
+	return owner, nil
+}
+
+// nsIdentity identifies a namespace file (its device and inode).
+type nsIdentity struct {
+	dev uint64
+	ino uint64
+}
+
+// statNamespace stat's a namespace file and returns the identity of the
+// namespace it refers to.
+func statNamespace(path string) (nsIdentity, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nsIdentity{}, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nsIdentity{}, fmt.Errorf("unexpected stat type for %s", path)
+	}
+	return nsIdentity{dev: st.Dev, ino: st.Ino}, nil
+}
+
+// sameNamespace reports whether the cached entry was resolved from the same
+// mount namespace that st now refers to.
+func sameNamespace(e *mountNSOwnerEntry, st nsIdentity) bool {
+	return e.dev == st.dev && e.ino == st.ino
 }
 
 // inNestedUserNSWith is inNestedUserNS with the namespace-owner resolver
@@ -100,10 +192,26 @@ func inNestedUserNSWith(pid uint32, containerPid uint32, ownerOf func(string) (s
 	return traceeOwner != containerOwner, nil
 }
 
+// inNestedUserNSCached is inNestedUserNS with the mount-ns owner of both
+// processes resolved through the given cache (see mountNSOwnerCache).
+func inNestedUserNSCached(pid uint32, containerPid uint32, cache *mountNSOwnerCache) (bool, error) {
+	traceeOwner, err := cache.owner(pid)
+	if err != nil {
+		return false, err
+	}
+
+	containerOwner, err := cache.owner(containerPid)
+	if err != nil {
+		return false, err
+	}
+
+	return traceeOwner != containerOwner, nil
+}
+
 // mountRequestFromNestedUserNS reports whether a mount request (op) from the
 // process with the given pid must be resumed by the kernel (CONTINUE) instead
 // of being dispatched to an nsenter agent, because the process' mount
-// namespace is owned by a user namespace nested in the one that owns the
+// namespace is owned by a user namespace different from the one that owns the
 // container init process' mount namespace.
 //
 // Resuming with CONTINUE lets the kernel apply the request with the
@@ -118,6 +226,29 @@ func inNestedUserNSWith(pid uint32, containerPid uint32, ownerOf func(string) (s
 // namespace can't be determined, return false (i.e., dispatch to the nsenter
 // agent as usual).
 func mountRequestFromNestedUserNS(pid uint32, containerPid uint32, op string) bool {
+	return mountRequestFromNestedUserNSSlow(pid, containerPid, op)
+}
+
+// mountRequestFromNestedUserNSCached is mountRequestFromNestedUserNS with
+// the mount-ns owners resolved through the given cache (see
+// mountNSOwnerCache).
+func mountRequestFromNestedUserNSCached(pid uint32, containerPid uint32, op string, cache *mountNSOwnerCache) bool {
+	nested, err := inNestedUserNSCached(pid, containerPid, cache)
+	if err != nil {
+		logrus.Debugf("Failed to determine the user-ns owner of the mount-ns of pids %d/%d: %v", pid, containerPid, err)
+		return false
+	}
+
+	if !nested {
+		return false
+	}
+
+	logrus.Debugf("Resuming %s with CONTINUE: the mount-ns of pid %d is owned by a user-ns different from the container's", op, pid)
+
+	return true
+}
+
+func mountRequestFromNestedUserNSSlow(pid uint32, containerPid uint32, op string) bool {
 	nested, err := inNestedUserNS(pid, containerPid)
 	if err != nil {
 		logrus.Debugf("Failed to determine the user-ns owner of the mount-ns of pids %d/%d: %v", pid, containerPid, err)
@@ -128,7 +259,7 @@ func mountRequestFromNestedUserNS(pid uint32, containerPid uint32, op string) bo
 		return false
 	}
 
-	logrus.Debugf("Resuming %s with CONTINUE: the mount-ns of pid %d is owned by a user-ns nested in the container's", op, pid)
+	logrus.Debugf("Resuming %s with CONTINUE: the mount-ns of pid %d is owned by a user-ns different from the container's", op, pid)
 
 	return true
 }

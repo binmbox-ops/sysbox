@@ -197,3 +197,35 @@ func TestMountRequestFromNestedUserNS(t *testing.T) {
 		t.Fatal("expected CONTINUE for a process in a nested user-ns")
 	}
 }
+
+// The cached variant must classify the same way as the uncached one.
+func TestMountRequestFromNestedUserNSCached(t *testing.T) {
+	cache := newMountNSOwnerCache()
+
+	// If the mount-ns owner can't be determined, the request must be
+	// dispatched to the nsenter agent as usual.
+	if mountRequestFromNestedUserNSCached(4294967295, uint32(os.Getpid()), "remount", cache) {
+		t.Fatal("expected the nsenter agent for an undeterminable mount-ns owner")
+	}
+
+	// A plain (non-nested) child process shares the test process' (i.e.,
+	// the modeled container's) mount namespace owner: it must be served by
+	// the nsenter agent as well.
+	cmd := exec.Command("sleep", "60")
+	if err := cmd.Start(); err != nil {
+		t.Skipf("failed to start a plain child process: %v", err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	if mountRequestFromNestedUserNSCached(uint32(cmd.Process.Pid), uint32(os.Getpid()), "remount", cache) {
+		t.Fatal("expected the nsenter agent for a non-nested child process")
+	}
+
+	// A process in a nested user namespace must be resumed with CONTINUE.
+	pid := startNestedNSHelper(t)
+	if !mountRequestFromNestedUserNSCached(uint32(pid), uint32(os.Getpid()), "remount", cache) {
+		t.Fatal("expected CONTINUE for a process in a nested user-ns")
+	}
+}
