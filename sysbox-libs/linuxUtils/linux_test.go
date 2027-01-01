@@ -17,14 +17,39 @@
 package linuxUtils
 
 import (
+	"os"
 	"testing"
+	"time"
 
 	"github.com/spf13/afero"
 )
 
 func TestMain(m *testing.M) {
 	appFs = afero.NewMemMapFs()
-	m.Run()
+	os.Exit(m.Run())
+}
+
+// TestShmSysctlUserNamespacedNoHang verifies that the shm sysctl namespacing
+// check always completes and never hangs its caller, even if the check child
+// process gets stuck (nestybox/sysbox#1047). The check itself may report the
+// host as supporting or not supporting namespaced shm sysctls; either answer
+// is fine, a hang is not.
+func TestShmSysctlUserNamespacedNoHang(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("requires root to write user-ns uid/gid mappings")
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ShmSysctlUserNamespaced()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(60 * time.Second):
+		t.Fatal("ShmSysctlUserNamespaced() did not complete (hang regression, see #1047)")
+	}
 }
 
 func TestGetDistroPath(t *testing.T) {
