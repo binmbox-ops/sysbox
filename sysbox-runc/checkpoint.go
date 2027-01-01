@@ -95,7 +95,7 @@ func setPageServer(context *cli.Context, options *libcontainer.CriuOpts) {
 		if err != nil || address == "" || port == "" {
 			fatal(errors.New("Use --page-server ADDRESS:PORT to specify page server"))
 		}
-		portInt, err := strconv.Atoi(port)
+		portInt, err := strconv.ParseUint(port, 10, 16)
 		if err != nil {
 			fatal(errors.New("Invalid port number"))
 		}

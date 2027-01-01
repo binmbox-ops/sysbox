@@ -225,15 +225,15 @@ func getProcess(context *cli.Context, bundle string, sysbox *sysbox.Sysbox) (*sp
 	if context.String("user") != "" {
 		u := strings.SplitN(context.String("user"), ":", 2)
 		if len(u) > 1 {
-			gid, err := strconv.Atoi(u[1])
+			gid, err := strconv.ParseUint(u[1], 10, 32)
 			if err != nil {
-				return nil, fmt.Errorf("parsing %s as int for gid failed: %v", u[1], err)
+				return nil, fmt.Errorf("parsing %s as uid/gid failed: %v", u[1], err)
 			}
 			p.User.GID = uint32(gid)
 		}
-		uid, err := strconv.Atoi(u[0])
+		uid, err := strconv.ParseUint(u[0], 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("parsing %s as int for uid failed: %v", u[0], err)
+			return nil, fmt.Errorf("parsing %s as uid/gid failed: %v", u[0], err)
 		}
 		p.User.UID = uint32(uid)
 	}
