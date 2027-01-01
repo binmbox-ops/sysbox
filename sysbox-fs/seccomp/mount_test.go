@@ -2,6 +2,7 @@ package seccomp
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"syscall"
 	"testing"
@@ -16,6 +17,7 @@ import (
 // of being silently accepted by a permissive mock.
 type dispatchProcess struct{ domain.ProcessIface }
 
+func (dispatchProcess) Pid() uint32                         { return uint32(os.Getpid()) }
 func (dispatchProcess) MountNsInode() (domain.Inode, error) { return 1, nil }
 func (dispatchProcess) RootInode() uint64                   { return 2 }
 func (dispatchProcess) Root() string                        { return "/" }
@@ -176,5 +178,40 @@ func TestMountRemountDirectError(t *testing.T) {
 	want := m.tracer.createErrorResponse(m.reqId, syscall.EACCES)
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("remount failure not reported to the tracee: response=%+v error=%v", got, err)
+	}
+}
+
+// An authorized remount requested by a process whose mount namespace is
+// owned by a user namespace nested in the container's can't be dispatched to
+// an nsenter agent (the agent can't enter the process' namespaces); it must
+// be resumed with CONTINUE instead (nestybox/sysbox#1072).
+func TestMountRemountNestedUserNSContinue(t *testing.T) {
+	pid := startNestedNSHelper(t)
+	m, svc := dispatchRequest(unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY, "ext4")
+	m.pid = uint32(pid)
+	nss := m.tracer.service.nss.(*dispatchNSenter)
+
+	got, err := m.process()
+	want := m.tracer.createContinueResponse(m.reqId)
+	if err != nil || !reflect.DeepEqual(got, want) || len(nss.reqs) != 0 || svc.parses != 1 {
+		t.Fatalf("nested-user-ns remount not resumed with CONTINUE: response=%+v error=%v nsenter-requests=%d parses=%d",
+			got, err, len(nss.reqs), svc.parses)
+	}
+}
+
+// The same holds for new procfs mounts (nestybox/sysbox#1062): resume with
+// CONTINUE instead of dispatching an nsenter agent that can't enter the
+// process' namespaces.
+func TestMountProcNestedUserNSContinue(t *testing.T) {
+	pid := startNestedNSHelper(t)
+	m, svc := dispatchRequest(0, "proc")
+	m.pid = uint32(pid)
+	nss := m.tracer.service.nss.(*dispatchNSenter)
+
+	got, err := m.process()
+	want := m.tracer.createContinueResponse(m.reqId)
+	if err != nil || !reflect.DeepEqual(got, want) || len(nss.reqs) != 0 || svc.parses != 1 {
+		t.Fatalf("nested-user-ns procfs mount not resumed with CONTINUE: response=%+v error=%v nsenter-requests=%d parses=%d",
+			got, err, len(nss.reqs), svc.parses)
 	}
 }

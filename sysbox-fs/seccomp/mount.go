@@ -83,6 +83,32 @@ func (m *mountSyscallInfo) process() (*sysResponse, error) {
 			return m.processRemount(mip)
 		}
 
+		// A process whose mount namespace is owned by a user namespace
+		// nested in the container's (bubblewrap --unshare-user, unshare
+		// -Urm, rootless container engines, ...) can't be served by the
+		// nsenter agent that processRemountDirect() dispatches: the agent
+		// joins all the process' namespaces, and after joining the nested
+		// user namespace it lacks the privileges needed to enter the
+		// namespaces the process still shares with the container (setns
+		// fails), and setuid(0) fails if the nested user namespace doesn't
+		// map uid 0. The agent then dies before reporting its pid, and the
+		// remount fails with EINVAL (see nestybox/sysbox#1072).
+		//
+		// For those processes, resume the remount with CONTINUE instead
+		// (the behavior up to 0.7.0), so the kernel applies it with the
+		// process' own privileges. This doesn't reopen the race that
+		// processRemountDirect() was introduced to close: the kernel
+		// locks the flags of the mounts a nested mount namespace inherits
+		// from its parent (see mountRequestFromNestedUserNS).
+		//
+		// The comparison is against the container init process' mount
+		// namespace owner: sysbox-fs runs in the host's namespaces, while
+		// every sys container runs in a user namespace of its own.
+		if initProc := m.cntr.InitProc(); initProc != nil &&
+			mountRequestFromNestedUserNS(m.pid, initProc.Pid(), "remount") {
+			return m.tracer.createContinueResponse(m.reqId), nil
+		}
+
 		// Perform the remount ourselves with the args already validated
 		// above, instead of CONTINUE. CONTINUE would let the kernel
 		// resume the original syscall and re-read its args from the
@@ -148,6 +174,17 @@ func (m *mountSyscallInfo) process() (*sysResponse, error) {
 
 		switch m.FsType {
 		case "proc":
+			// Same nested-user-ns limitation as for remounts: the nsenter
+			// agent that builds the proc mount (and its submounts) can't
+			// enter the process' namespaces when its mount namespace is
+			// owned by a user namespace nested in the container's. Resume
+			// the mount with CONTINUE instead, so the kernel mounts proc
+			// with the process' own privileges (the same behavior as
+			// running without sysbox-fs; see nestybox/sysbox#1062).
+			if initProc := m.cntr.InitProc(); initProc != nil &&
+				mountRequestFromNestedUserNS(m.pid, initProc.Pid(), "new procfs mount") {
+				return m.tracer.createContinueResponse(m.reqId), nil
+			}
 			return m.processProcMount(mip)
 		case "sysfs":
 			return m.processSysMount(mip)
