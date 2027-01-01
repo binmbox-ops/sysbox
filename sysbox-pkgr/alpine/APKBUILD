@@ -11,7 +11,7 @@
 # A native musl source-build variant (Alpine go + libseccomp-dev) can be
 # added later; the packaged static glibc binaries run on any Alpine.
 pkgname=sysbox
-pkgver=0.7.3
+pkgver=0.8.0
 pkgrel=0
 pkgdesc="Sysbox container runtime: system containers with systemd and Docker-in-Docker (binmbox-ops fork of nestybox/sysbox 0.7.2)"
 url="https://github.com/binmbox-ops/sysbox"

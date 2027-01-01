@@ -1,6 +1,15 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## [0.8.0] - 2027-01-01
+### Added
+* Add a Talos Linux system extension (sysbox-pkgr/talos). It packages the sysbox-runc, sysbox-mgr, sysbox-fs and recvtty binaries together with statically linked rsync and fusermount3 (Talos ships neither), registers the `sysbox-runc` containerd CRI runtime handler via /etc/cri/conf.d, and runs the sysbox-mgr and sysbox-fs daemons as Talos extension services in host runner mode so they keep the host PID namespace they require. Requires Talos >= v1.14.0 (HeimdallOS v1.15.0 included). Ships a README, an OCI image build (Dockerfile + build-extension.sh), a static-helper build (build-helpers.sh), and a CI workflow (talos-extension.yml) that bakes the extension into installer boot assets for the latest Talos and HeimdallOS releases with imager.
+* sysbox-mgr: add a `--subid-dir` option (default `/etc`) to relocate the subuid/subgid allocation files, for hosts where `/etc` is read-only (e.g., Talos Linux).
+
+### Changed
+* sysbox-libs: `CmdExists` now resolves commands with `exec.LookPath` instead of spawning `/bin/sh -c "command -v ..."`, so the dependency preflight works on minimal hosts that ship no shell (e.g., Talos Linux).
+* sysbox-runc: resolve the iptables tools (`iptables`, `iptables-save`, `iptables-restore`) from `/usr/sbin` and `/sbin` and then fall back to a `$PATH` lookup; minimal hosts (e.g., Talos Linux) ship them in `/usr/bin` only.
+
 ## [0.7.3] - 2026-12-31
 ### Added
 * Add Alpine Linux package (sysbox-pkgr/alpine): static binaries plus an openrc service, validated on Alpine 3.25; fuse3 declared as a dependency (sysbox-fs requires fusermount3).
