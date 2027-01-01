@@ -683,11 +683,17 @@ function set_host_containerd_conf_file() {
 		return 0
 	fi
 
-	# On RKE2 the containerd config file lives under
-	# /var/lib/rancher/rke2/agent/etc/containerd instead of /etc/containerd
-	# (issue #1000).
+	# The containerd config file location differs across distributions:
+	#
+	#  - RKE2: /var/lib/rancher/rke2/agent/etc/containerd (issue #1000).
+	#  - k3s: /var/lib/rancher/k3s/agent/etc/containerd (k3s bundles
+	#    containerd 2.x, so the version 3 config path applies; note k3s
+	#    regenerates config.toml from config.toml.tmpl on startup).
+	#  - everything else (e.g., kubeadm): /etc/containerd.
 	if [ -f "${host_var_lib}/rancher/rke2/agent/etc/containerd/config.toml" ]; then
 		host_containerd_conf_file="${host_var_lib}/rancher/rke2/agent/etc/containerd/config.toml"
+	elif [ -f "${host_var_lib}/rancher/k3s/agent/etc/containerd/config.toml" ]; then
+		host_containerd_conf_file="${host_var_lib}/rancher/k3s/agent/etc/containerd/config.toml"
 	else
 		host_containerd_conf_file="${host_etc}/containerd/config.toml"
 	fi
@@ -696,9 +702,11 @@ function set_host_containerd_conf_file() {
 
 function get_containerd_config_version() {
 	# The containerd config version (the top-level 'version' key). Configs
-	# without an explicit version behave as version 2.
+	# without an explicit version behave as version 2. Anchor the match at
+	# the top level: a 'version' key nested inside a table (e.g., a plugin's
+	# own config) must not be mistaken for the config version.
 	local version
-	version=$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' \
+	version=$(sed -nE 's/^version[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' \
 		"${host_containerd_conf_file}" | head -1)
 	echo "${version:-2}"
 }
@@ -746,6 +754,17 @@ function remove_containerd_sysbox_runc_v2_section() {
 	fi
 }
 
+# Configure containerd for the sysbox-runc runtime.
+#
+# Return status:
+#   0: sysbox-runc is configured in the config file and containerd was
+#      restarted, so the runtime handler should show up at the kubelet.
+#   1: the containerd config file was not found; nothing was configured.
+#   3: the config file was updated, but containerd could not be restarted
+#      (e.g., on RKE2/k3s, where containerd runs under rke2-agent/k3s and
+#      there is no containerd.service). The runtime will only be
+#      registered when containerd restarts: callers must not wait for the
+#      runtime handler in this case.
 function config_containerd_for_sysbox() {
 	echo "Adding Sysbox to containerd config ..."
 
@@ -835,7 +854,15 @@ function config_containerd_for_sysbox() {
 
 	echo "Restarting containerd to apply changes ..."
 	if ! systemctl restart containerd; then
+		# On RKE2/k3s there is no containerd.service: containerd runs
+		# under the rke2-agent/k3s service, which can't be restarted from
+		# here without taking down this daemonset with it. Report the
+		# config as written-but-not-applied (status 3) so callers don't
+		# wait for a runtime handler that can't show up until containerd
+		# restarts.
 		echo "WARNING: failed to restart containerd; the config change takes effect on the next containerd restart" >&2
+		echo "WARNING: on RKE2/k3s containerd is managed by the rke2-agent/k3s service; restart it (or the node) to register the sysbox-runc runtime" >&2
+		return 3
 	fi
 
 	return 0
@@ -885,20 +912,34 @@ function wait_for_sysbox_runtime_handler() {
 	# Wait until the kubelet reports the sysbox-runc runtime handler, so
 	# that the node isn't untainted before sysbox pods can actually be
 	# scheduled with the runtime (issue #1068).
-	local timeout=180
+	local timeout=${SYSBOX_RUNTIME_HANDLER_TIMEOUT:-180}
 	local interval=5
 	local elapsed=0
+	local last_err=""
 
 	while true; do
 		local handlers
-		handlers=$(kubectl get node "$NODE_NAME" -o jsonpath='{.status.runtimeHandlers[*].name}' 2>/dev/null || true)
-		if echo "$handlers" | tr ' ' '\n' | grep -qx "sysbox-runc"; then
+		local rc=0
+		handlers=$(kubectl get node "$NODE_NAME" -o jsonpath='{.status.runtimeHandlers[*].name}' 2>&1) || rc=$?
+
+		if [ "${rc}" -ne 0 ]; then
+			# Distinguish a kubectl failure (e.g., missing RBAC or an
+			# unreachable API server) from an empty answer: keep waiting,
+			# but surface the error so the logs carry diagnostics instead
+			# of dying with a bare timeout.
+			last_err="${handlers}"
+			echo "WARNING: kubectl get node failed (rc=${rc}): ${handlers}" >&2
+		elif echo "$handlers" | tr ' ' '\n' | grep -qx "sysbox-runc"; then
 			echo "Kubelet reports the sysbox-runc runtime handler."
 			return 0
 		fi
 
 		if [ "${elapsed}" -ge "${timeout}" ]; then
-			echo "ERROR: timed out waiting for the kubelet to report the sysbox-runc runtime handler" >&2
+			if [ -n "${last_err}" ]; then
+				echo "ERROR: timed out waiting for the kubelet to report the sysbox-runc runtime handler; last kubectl error: ${last_err}" >&2
+			else
+				echo "ERROR: timed out waiting for the kubelet to report the sysbox-runc runtime handler" >&2
+			fi
 			return 1
 		fi
 
@@ -1527,11 +1568,24 @@ function main() {
 			fi
 			# Configure containerd for sysbox-runc when using containerd 2.0 with userns support
 			if is_containerd_with_userns; then
-				if config_containerd_for_sysbox; then
+				local config_rc=0
+				config_containerd_for_sysbox || config_rc=$?
+				case "${config_rc}" in
+				0)
 					sysbox_containerd_runtime="true"
-				else
+					;;
+				1)
 					echo "WARNING: failed to configure containerd for sysbox-runc" >&2
-				fi
+					;;
+				*)
+					# The config was updated but containerd could not be
+					# restarted (e.g., on RKE2/k3s there is no
+					# containerd.service): don't wait for a runtime
+					# handler that can't show up until containerd
+					# restarts; warn and proceed to untaint as usual.
+					echo "WARNING: sysbox-runc runtime will be registered when containerd restarts" >&2
+					;;
+				esac
 			fi
 			echo "yes" >${host_var_lib_sysbox_deploy_k8s}/sysbox_installed
 			echo "$os_kernel_release" >${host_var_lib_sysbox_deploy_k8s}/os_kernel_release
@@ -1671,4 +1725,9 @@ function main() {
 	sleep infinity
 }
 
-main "$@"
+# Only run main when the script is executed directly, not when it is sourced
+# (e.g., by the unit test harness, which sources it to exercise the functions
+# above).
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	main "$@"
+fi
