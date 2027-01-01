@@ -9,9 +9,14 @@
 # extension ships (statically linked) at /usr/local/bin/fusermount3 -- a
 # directory already on Talos' default PATH. Logs go to stderr (default), which
 # the service runner captures.
+#
+# `depends` on the sysbox-mgr service id (ext-sysbox-mgr) so that Talos starts
+# sysbox-fs only after sysbox-mgr is up.
 
 name: sysbox-fs
 runnerMode: host
+depends:
+  - service: ext-sysbox-mgr
 container:
   entrypoint: /usr/local/bin/sysbox-fs
 restart: always

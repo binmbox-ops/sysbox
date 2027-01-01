@@ -124,26 +124,95 @@ Talos' machined scans `/usr/local/etc/containers/*.yaml` at boot and
 **automatically starts** every extension service it finds (they are
 registered as `ext-<name>`; here `ext-sysbox-mgr` and `ext-sysbox-fs`).
 **No machine configuration is required to start them** — the service specs
-(`entrypoint`, `args`, `restart: always`) ship inside the extension rootfs.
+(`entrypoint`, `depends`, `restart: always`) ship inside the extension
+rootfs.
 
 The `ExtensionServiceConfig` machine configuration object (v1alpha1) exists
-only to *feed* configuration to extension services — config files and
-environment variables (e.g. the `multipathd` extension requires one to
-supply `/etc/multipath.conf`). Sysbox needs none: the one piece of
-configuration it has (`--subid-dir=/var/lib/sysbox`) is baked into the
-service spec, because Talos' `/etc` is read-only.
+only to *feed* configuration to extension services — environment variables
+and config files (e.g. the `multipathd` extension requires one to supply
+`/etc/multipath.conf`). **Sysbox needs none**: its command line and ordering
+are baked into the service specs in the extension rootfs. Note that
+`configFiles:` is rejected by Talos in host runner mode
+(`extension service config files are not supported in host runner mode`), so
+never add config files for these two services; only an `environment`-only
+document would be accepted, and the sysbox daemons read no environment
+settings.
 
-What the machine configuration *is* needed for is the user namespaces below.
+What the machine configuration *is* needed for is the kernel parameters and
+the subuid/subgid files below.
 
-## Machine configuration (user namespaces)
+## Machine configuration
 
-Sysbox needs unprivileged user namespaces, which Talos disables by default. On
-the nodes that will run Sysbox containers:
+Two machine config document kinds are needed on every node that will run
+Sysbox containers (apply them to masters and workers alike — the extension
+and its services start on all nodes):
+
+### SysctlConfig — user namespaces and Sysbox limits
+
+Sysbox always places containers in a user namespace. Talos v1.15.0's KSPP
+defaults set `user.max_user_namespaces=0`
+(`pkg/kernel/kspp/kspp.go`), which makes `sysbox-runc` fail to create the
+user namespace (`EPERM`). Override it — and set the rest of Sysbox's
+recommended limits — with a `SysctlConfig` document (the replacement for the
+old `machine.sysctls` form; `/etc/sysctl.d` does not work on Talos, there is
+no systemd-sysctl):
+
+```yaml
+apiVersion: v1alpha1
+kind: SysctlConfig
+params:
+  user.max_user_namespaces: "11255"
+  fs.inotify.max_queued_events: "1048576"
+  fs.inotify.max_user_watches: "1048576"
+  fs.inotify.max_user_instances: "1048576"
+  kernel.keys.maxkeys: "20000"
+  kernel.keys.maxbytes: "1400000"
+  kernel.pid_max: "4194304"
+```
+
+`user.max_user_namespaces` is the mandatory one (any sane value > 0; the
+default KSPP value is 0). Overriding a KSPP-enforced parameter makes machined
+log `overriding KSPP enforced parameter, this is not recommended` — for this
+parameter that warning is expected and required. Do **not** set
+`kernel.unprivileged_userns_clone` — that is a Debian/Ubuntu kernel patch,
+the sysctl does not exist in Talos' mainline kernel.
+
+### EtcFileConfig — subuid/subgid allocation files
+
+The Talos spec of `sysbox-mgr` runs without `--subid-dir` and reads the
+default `/etc/subuid`/`/etc/subgid`. Talos manages `/etc`, so provide the
+files with `EtcFileConfig` documents (one `sysbox` entry of 65536 IDs; the
+start 100000 matches the daemon default because Talos has no
+`/etc/login.defs`):
+
+```yaml
+apiVersion: v1alpha1
+kind: EtcFileConfig
+name: subuid
+mode: 0o644
+contents: |
+  sysbox:100000:65536
+---
+apiVersion: v1alpha1
+kind: EtcFileConfig
+name: subgid
+mode: 0o644
+contents: |
+  sysbox:100000:65536
+```
+
+`sysbox-mgr` only reads these files; if the content does not match what it
+expects (missing file, several `sysbox` entries, wrong size) it tries to
+rewrite `/etc/subuid` and crash-loops — that is the first sign of a wrong
+machine config.
+
+### Kubernetes feature gates (older clusters only)
+
+The two `feature-gates` entries are only needed on Kubernetes older than
+v1.33, where user-namespace support for pods is not enabled by default:
 
 ```yaml
 machine:
-  sysctls:
-    user.max_user_namespaces: "11255"
   kubelet:
     extraArgs:
       feature-gates: UserNamespacesSupport=true
@@ -152,9 +221,6 @@ cluster:
     extraArgs:
       feature-gates: UserNamespacesSupport=true
 ```
-
-The two `feature-gates` entries are only needed on Kubernetes older than
-v1.33, where user-namespace support for pods is not enabled by default.
 
 ## Running a Sysbox container
 
@@ -205,10 +271,13 @@ spec:
 
 ## Notes and troubleshooting
 
-* **Read-only `/etc`.** Talos' `/etc` is a read-only bind mount, so
-  `sysbox-mgr` cannot write `/etc/subuid`/`/etc/subgid`. The `sysbox-mgr`
-  service spec passes `--subid-dir=/var/lib/sysbox` to relocate those files to
-  the writable `/var`.
+* **subuid/subgid on read-only `/etc`.** Talos manages `/etc` (the daemon
+  cannot write there), so the allocation files are provided by `EtcFileConfig`
+  machine config documents — see
+  [EtcFileConfig](#etcfileconfig--subuidsubgid-allocation-files). The
+  daemon's `--subid-dir` flag (which relocates those files under the data
+  store) remains in the code as a fallback for non-Talos systems, but the
+  Talos service spec deliberately does not use it.
 * **No `shiftfs`.** Talos has no `shiftfs`; Sysbox falls back to ID-mapped
   mounts, which the Talos kernel supports. Nothing needs to be configured.
 * **`fusermount3` and the `fuse3` extension.** Both this extension and the
