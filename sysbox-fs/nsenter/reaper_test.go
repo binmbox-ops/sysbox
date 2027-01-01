@@ -162,4 +162,9 @@ func TestReaperCollectsTrackedParent(t *testing.T) {
 	if _, err := syscall.Wait4(cmd.Process.Pid, &wstatus, 0, nil); err == nil {
 		t.Fatal("tracked child was not reaped by the reaper")
 	}
+
+	// Let exec.Cmd release its state for the (already collected) child; the
+	// error is expected, since the reaper reaped it. Without this the
+	// process' exit state would linger until the test binary exits.
+	_ = cmd.Wait()
 }

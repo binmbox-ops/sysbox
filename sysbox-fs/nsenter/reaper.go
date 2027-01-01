@@ -74,10 +74,21 @@ func (zr *zombieReaper) nsenterReapReq() {
 // error paths that abandon the process without waiting on it; the reaper only
 // ever collects pids registered here (see pending).
 func (zr *zombieReaper) trackParent(p *os.Process) {
+	zr.trackPid(p.Pid)
+}
+
+// trackPid registers the given pid with the reaper (see trackParent). Ignores
+// non-positive pids: Wait4(0) would wait on any child in the process group,
+// which could steal exec.Cmd children (e.g. fusermount3; see #1044).
+func (zr *zombieReaper) trackPid(pid int) {
+	if pid <= 0 {
+		return
+	}
+
 	zr.pendingMu.Lock()
 	defer zr.pendingMu.Unlock()
 
-	zr.pending[p.Pid] = struct{}{}
+	zr.pending[pid] = struct{}{}
 }
 
 func (zr *zombieReaper) untrack(pid int) {
