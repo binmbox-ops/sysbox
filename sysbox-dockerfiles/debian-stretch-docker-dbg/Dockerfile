@@ -5,7 +5,7 @@
 # https://docs.docker.com/install/linux/docker-ce/debian/
 #
 
-FROM nestybox/debian-stretch-docker:latest
+FROM ghcr.io/nestybox/debian-stretch-docker:latest@sha256:12286aa8064bfa80297945822a678e432c593ef4e129b20e085a1883c8979e67
 
 # Debug utilities
 RUN apt-get update && apt-get install -y \

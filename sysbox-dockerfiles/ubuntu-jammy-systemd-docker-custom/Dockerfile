@@ -13,7 +13,7 @@
 # where <host-port> is chosen by Docker and mapped into the system container's sshd port.
 #
 
-FROM nestybox/ubuntu-jammy-systemd-docker:latest
+FROM nestybox/ubuntu-jammy-systemd-docker:latest@sha256:332b4b7b89d3c308e0f9ceb4a9886b210b1dcb1665bdaa52ef30c486d4e4139e
 
 # Example of a systemd service created to showcase a custom entry-point.
 COPY script.sh /usr/bin/

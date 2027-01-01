@@ -16,7 +16,7 @@
 # $ docker run --rm -it -v /srv/gitlab-runner/config:/etc/gitlab-runner gitlab/gitlab-runner register
 #
 
-FROM gitlab/gitlab-runner:latest
+FROM gitlab/gitlab-runner:latest@sha256:38e4920459df37a1ead36c8d02116c876e584134ce99bfe7dea2e50e7d81afdf
 
 # Docker install (cli + engine)
 RUN apt-get update && apt-get install --no-install-recommends -y \

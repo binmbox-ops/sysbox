@@ -14,7 +14,7 @@
 # in this image is "admin/admin". Docker will be automatically started and user
 # admin can launch inner Docker containers.
 
-FROM nestybox/manjarolinux-systemd
+FROM nestybox/manjarolinux-systemd:latest@sha256:dab9bc29ccbaef527104504479d434878f51ff8205227bbc4d7d990436fae9bb
 
 RUN pacman --noconfirm -Syu \
     bash-completion \

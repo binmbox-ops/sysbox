@@ -14,7 +14,7 @@
 # where <host-port> is chosen by Docker and mapped into the system container's sshd port.
 #
 
-FROM ghcr.io/nestybox/ubuntu-bionic-systemd:latest
+FROM ghcr.io/nestybox/ubuntu-bionic-systemd:latest@sha256:30799f06a3a0f8c40c6445c18c1c6d1bdd2591b4325856eea30bef79b71da9fa
 
 # Install Docker
 RUN apt-get update && apt-get install -y curl \

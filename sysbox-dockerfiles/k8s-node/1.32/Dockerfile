@@ -38,7 +38,7 @@
 #
 # Then run 'kubeadm init' in them just as you would on a physical host or VM.
 
-FROM ghcr.io/nestybox/ubuntu-jammy-systemd-docker:latest
+FROM ghcr.io/nestybox/ubuntu-jammy-systemd-docker:latest@sha256:968f93c3b50e108440b7e913457c112de1ce1dc14d296d6f7239402cff4b2d47
 
 ARG k8s_version=v1.32.9
 

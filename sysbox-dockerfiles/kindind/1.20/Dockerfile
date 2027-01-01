@@ -51,7 +51,7 @@
 # container, not with respect to the host).
 #
 
-FROM nestybox/ubuntu-bionic-systemd-docker:latest
+FROM nestybox/ubuntu-bionic-systemd-docker:latest@sha256:19d72caebdb4dbd3e3b77363b0d4a4f56511803947e72976310c704c11967774
 
 RUN apt-get update && apt-get install -y \
     git \

@@ -14,7 +14,7 @@
 # This will run systemd and prompt for a user login; the default user/password
 # in this image is "admin/admin".
 
-FROM manjarolinux/base
+FROM manjarolinux/base:latest@sha256:bbf1f1d746f28e138eea610e140d2f28cbb5b7c5da2fbff034b883527aa604e9
 
 # The following systemd services don't work well (yet) inside a sysbox container
 # (due to lack of permissions inside unprivileged containers)

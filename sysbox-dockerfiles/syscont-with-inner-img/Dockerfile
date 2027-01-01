@@ -10,7 +10,7 @@
 # Run with:
 #   $ docker run -it --runtime=sysbox-runc --hostname=syscont nestybox/syscont-with-inner-img:latest
 
-FROM ghcr.io/nestybox/alpine-docker
+FROM ghcr.io/nestybox/alpine-docker:latest@sha256:ab0cd55c4f42c0d8dde8e28d710a7ef94a1b00a4884d03fcf871a26101045974
 
 COPY docker-pull.sh /usr/bin
 RUN chmod +x /usr/bin/docker-pull.sh && docker-pull.sh && rm /usr/bin/docker-pull.sh

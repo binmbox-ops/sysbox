@@ -13,7 +13,7 @@
 # where <host-port> is chosen by Docker and mapped into the system container's sshd port.
 #
 
-FROM nestybox/ubuntu-noble-systemd:latest
+FROM nestybox/ubuntu-noble-systemd:latest@sha256:c6f30386028fb71ddbb7e6112dd7caa95b6bfec006356c6c26341255a3e0d1be
 
 # Install Docker
 RUN apt-get update && apt-get install -y curl \

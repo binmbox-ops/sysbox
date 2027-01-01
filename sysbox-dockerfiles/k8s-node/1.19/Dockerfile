@@ -38,7 +38,7 @@
 #
 # Then run 'kubeadm init' in them just as you would on a physical host or VM.
 
-FROM nestybox/ubuntu-bionic-systemd:latest
+FROM nestybox/ubuntu-bionic-systemd:latest@sha256:90d3cc3ac0cf7a52c9d71e1db5816a2a93b74c71a1f03c85c147944d6d04d131
 
 ARG k8s_version=v1.19.4
 

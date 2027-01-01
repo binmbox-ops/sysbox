@@ -14,7 +14,7 @@
 # in this image is "admin/admin". Docker will be automatically started and user
 # admin can launch inner Docker containers.
 
-FROM nestybox/archlinux-systemd
+FROM nestybox/archlinux-systemd:latest@sha256:195f04230e9e72e93589f13fc486aafaa49bb77c69f6382b92c82912e2a2afa4
 
 RUN pacman --noconfirm -Syu \
     bash-completion \

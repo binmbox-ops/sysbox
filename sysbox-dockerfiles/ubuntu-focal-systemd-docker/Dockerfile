@@ -13,7 +13,7 @@
 # where <host-port> is chosen by Docker and mapped into the system container's sshd port.
 #
 
-FROM ghcr.io/nestybox/ubuntu-focal-systemd:latest
+FROM ghcr.io/nestybox/ubuntu-focal-systemd:latest@sha256:173eeceb1795d09a8ce2227d0b737b7c36c6b6c8e566e77480283a03a9aa146e
 
 # Install Docker
 RUN apt-get update && apt-get install -y curl \

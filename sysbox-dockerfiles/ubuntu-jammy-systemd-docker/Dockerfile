@@ -13,7 +13,7 @@
 # where <host-port> is chosen by Docker and mapped into the system container's sshd port.
 #
 
-FROM ghcr.io/nestybox/ubuntu-jammy-systemd:latest
+FROM ghcr.io/nestybox/ubuntu-jammy-systemd:latest@sha256:b163ab29dda9ef4a37fc33937560a9fbe30256c16113a151685e470940786f3f
 
 # Install Docker
 RUN apt-get update && apt-get install -y curl \

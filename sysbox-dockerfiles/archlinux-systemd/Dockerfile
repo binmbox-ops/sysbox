@@ -14,7 +14,7 @@
 # This will run systemd and prompt for a user login; the default user/password
 # in this image is "admin/admin".
 
-FROM archlinux
+FROM archlinux:latest@sha256:2ae190ae22928877ca9c8c3b6f4843db3462597fea2c376958402e05715f731c
 
 # remove man pages and locale data
 RUN rm -rf /archlinux/usr/share/locale && rm -rf /archlinux/usr/share/man
