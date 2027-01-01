@@ -1,6 +1,15 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## [0.7.4] - 2027-01-01
+### Added
+* CI: security scanning workflows — CodeQL (Go), gosec + govulncheck + Trivy (dependencies and config), with SARIF results uploaded to the Security tab.
+
+### Security
+* Updated the Go toolchain to 1.26.12 and vulnerable dependencies across all Go modules: `golang.org/x/net` v0.64.0, `google.golang.org/grpc` v1.84.1, `go.opentelemetry.io/otel` v1.47.0, `github.com/opencontainers/selinux` v1.13.0 (GO-2025-4098, container escape/DDoS via procfs write redirects), `golang.org/x/text` v0.45.0, `golang.org/x/sys` v0.51.0, `github.com/cilium/ebpf` v0.22.0; `govulncheck` reports zero reachable vulnerabilities in all Sysbox modules.
+* Hardening from the security scans (gosec, CodeQL, Trivy): sysbox-mgr/sysbox-fs log files are created with mode 0600 (G302); sysbox-runc rejects out-of-range `--user` uid/gid and CRIU page-server port values instead of silently truncating them (G109, go/incorrect-integer-conversion).
+* Pinned container base images: sysbox-pkgr/k8s Dockerfile.sysbox-ce uses a digest-pinned base image (plus `yum clean all`), k8s daemonset manifests use fixed image tags, and sysbox-dockerfiles demo images reference tagged/digested bases (DS-0001, KSV-0013).
+
 ## [0.7.3] - 2026-12-31
 ### Added
 * Add Alpine Linux package (sysbox-pkgr/alpine): static binaries plus an openrc service, validated on Alpine 3.25; fuse3 declared as a dependency (sysbox-fs requires fusermount3).
