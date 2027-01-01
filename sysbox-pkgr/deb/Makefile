@@ -60,6 +60,21 @@ SOURCE_FILES =  sysbox.tgz           \
 
 SOURCES=$(addprefix sources/, $(SOURCE_FILES))
 
+# When SYSBOX_PREBUILT_DIR points at a directory holding prebuilt release
+# binaries (sysbox-runc, sysbox-fs, sysbox-mgr), the build container packages
+# them as-is instead of recompiling from source, so that the deb carries
+# binaries byte-identical to the ones shipped as release assets.
+PREBUILT_BINARIES = sysbox-runc sysbox-fs sysbox-mgr
+
+ifeq ($(SYSBOX_PREBUILT_DIR),)
+# Without SYSBOX_PREBUILT_DIR, drop any sources/prebuilt left over from a
+# previous release build, so a dev build never silently packages stale
+# prebuilt binaries.
+PREBUILT_TARGET := sources/prebuilt-clean
+else
+PREBUILT_TARGET := sources/prebuilt
+endif
+
 CHOWN:=docker run --rm -v $(CURDIR):/v -w /v alpine chown
 
 DOCKER_BUILD=docker build                              \
@@ -113,14 +128,14 @@ debian: ## Build Debian packages
 debian: debian-buster debian-bullseye
 
 debian-buster: ## Build Debian Buster package
-debian-buster: $(SOURCES)
+debian-buster: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
 	$(CHOWN) -R $(shell id -u):$(shell id -g) build/$(ARCH)/$@
 
 debian-bullseye: ## Build Debian Bullseye package
-debian-bullseye: $(SOURCES)
+debian-bullseye: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
@@ -130,28 +145,28 @@ ubuntu: ## Build Ubuntu packages
 ubuntu: ubuntu-bionic ubuntu-focal ubuntu-jammy
 
 ubuntu-bionic: ## Build Ubuntu Bionic package
-ubuntu-bionic: $(SOURCES)
+ubuntu-bionic: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
 	$(CHOWN) -R $(shell id -u):$(shell id -g) build/$(ARCH)/$@
 
 ubuntu-focal: ## Build Ubuntu Focal package
-ubuntu-focal: $(SOURCES)
+ubuntu-focal: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
 	$(CHOWN) -R $(shell id -u):$(shell id -g) build/$(ARCH)/$@
 
 ubuntu-jammy: ## Build Ubuntu Jammy package
-ubuntu-jammy: $(SOURCES)
+ubuntu-jammy: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
 	$(CHOWN) -R $(shell id -u):$(shell id -g) build/$(ARCH)/$@
 
 generic: ## Build generic deb package (release purposes)
-generic: $(SOURCES)
+generic: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building generic release package"
 	$(DOCKER_BUILD_RELEASE)
 	$(DOCKER_RUN_RELEASE)
@@ -198,3 +213,18 @@ sources/99-sysbox-sysctl.conf: ../systemd/99-sysbox-sysctl.conf
 sources/50-sysbox-mod.conf: ../systemd/50-sysbox-mod.conf
 	mkdir -p $(@D)
 	cp $< $@
+
+sources/prebuilt-clean:
+	@rm -rf sources/prebuilt
+
+sources/prebuilt:
+	@for bin in $(PREBUILT_BINARIES); do \
+		[ -f "$(SYSBOX_PREBUILT_DIR)/$$bin" ] || { \
+			echo "Missing prebuilt binary: $(SYSBOX_PREBUILT_DIR)/$$bin" >&2; \
+			exit 1; \
+		}; \
+	done
+	mkdir -p $@
+	@for bin in $(PREBUILT_BINARIES); do \
+		install -m 0755 "$(SYSBOX_PREBUILT_DIR)/$$bin" "$@/$$bin"; \
+	done

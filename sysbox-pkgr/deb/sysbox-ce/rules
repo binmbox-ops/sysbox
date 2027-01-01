@@ -12,8 +12,18 @@ override_dh_builddeb:
 	dh_builddeb -- -Zxz
 
 override_dh_auto_build:
-	# Build sysbox's components.
-	cd sysbox && make sysbox-static-local
+	# Build sysbox's components, unless the release pipeline staged all the
+	# prebuilt binaries in /sources/prebuilt (the release workflow packages
+	# the exact binaries it ships as release assets; recompiling in here
+	# could never reproduce them byte-for-byte). A partially staged set is
+	# not accepted: build from source instead.
+	if [ -x /sources/prebuilt/sysbox-runc ] && \
+	   [ -x /sources/prebuilt/sysbox-mgr ] && \
+	   [ -x /sources/prebuilt/sysbox-fs ]; then
+		echo "packaging prebuilt binaries from /sources/prebuilt"
+	else
+		cd sysbox && make sysbox-static-local
+	fi
 
 override_dh_auto_test:
 
@@ -25,13 +35,26 @@ override_dh_dwz:
 .ONESHELL:
 SHELL=/bin/bash
 override_dh_auto_install:
-	# Sysbox binaries will be installed through the regular (makefile) process.
-	install -D -m0755 sysbox/sysbox-fs/build/${ARCH}/sysbox-fs \
-		debian/sysbox-ce/usr/bin/sysbox-fs
-	install -D -m0755 sysbox/sysbox-mgr/build/${ARCH}/sysbox-mgr \
-		debian/sysbox-ce/usr/bin/sysbox-mgr
-	install -D -m0755 sysbox/sysbox-runc/build/${ARCH}/sysbox-runc \
-		debian/sysbox-ce/usr/bin/sysbox-runc
+	# Sysbox binaries will be installed through the regular (makefile) process,
+	# or taken as-is from /sources/prebuilt when the release pipeline staged
+	# all three of them there (same condition as override_dh_auto_build).
+	if [ -x /sources/prebuilt/sysbox-runc ] && \
+	   [ -x /sources/prebuilt/sysbox-mgr ] && \
+	   [ -x /sources/prebuilt/sysbox-fs ]; then
+		install -D -m0755 /sources/prebuilt/sysbox-fs \
+			debian/sysbox-ce/usr/bin/sysbox-fs
+		install -D -m0755 /sources/prebuilt/sysbox-mgr \
+			debian/sysbox-ce/usr/bin/sysbox-mgr
+		install -D -m0755 /sources/prebuilt/sysbox-runc \
+			debian/sysbox-ce/usr/bin/sysbox-runc
+	else
+		install -D -m0755 sysbox/sysbox-fs/build/${ARCH}/sysbox-fs \
+			debian/sysbox-ce/usr/bin/sysbox-fs
+		install -D -m0755 sysbox/sysbox-mgr/build/${ARCH}/sysbox-mgr \
+			debian/sysbox-ce/usr/bin/sysbox-mgr
+		install -D -m0755 sysbox/sysbox-runc/build/${ARCH}/sysbox-runc \
+			debian/sysbox-ce/usr/bin/sysbox-runc
+	fi
 
 	# Sysbox services installation.
 	install -D -m 0644 /sources/sysbox.service \
