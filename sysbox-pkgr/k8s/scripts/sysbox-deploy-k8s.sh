@@ -711,6 +711,81 @@ function get_containerd_config_version() {
 	echo "${version:-2}"
 }
 
+# Echo the path of the containerd config template that the RKE2/k3s service
+# actually applies when it regenerates the config on restart, based on the
+# config file and the templates present next to it.
+#
+# k3s (and RKE2 1.33+ on containerd 2.x) ships two template schemes:
+#
+#   - config.toml.tmpl:    the legacy template; when it is the only template
+#                          present, the service renders a version 2 config
+#                          from it (and writes a "Use config.toml.tmpl
+#                          instead" header into the generated config).
+#   - config-v3.toml.tmpl: the version 3 template (containerd 2.x); when it
+#                          is present, the service renders a version 3 config
+#                          from it.
+#
+# Verified on k3s v1.37.4: when both templates are present the service
+# applies config-v3.toml.tmpl and ignores config.toml.tmpl (regardless of
+# file creation order), and the generated config carries a "Use
+# config-v3.toml.tmpl instead" header. So config-v3.toml.tmpl takes
+# precedence when both are present.
+#
+# Operator rule (k3s v1.37 / RKE2 1.33+ with a version 3 config): create
+# config-v3.toml.tmpl (e.g., containing '{{ template "base" . }}') so the
+# sysbox-runc registration survives restarts; creating config.toml.tmpl
+# instead switches the service to a version 2 config. When both templates
+# exist the service applies config-v3.toml.tmpl.
+#
+# The returned path may not exist (the caller then warns about ephemeral
+# registration); it is never created here, since creating config.toml.tmpl on
+# a version 3 host would make the service downgrade the config to version 2.
+function get_containerd_conf_template() {
+	local dir
+	dir=$(dirname "${host_containerd_conf_file}")
+	local v2_tmpl="${dir}/config.toml.tmpl"
+	local v3_tmpl="${dir}/config-v3.toml.tmpl"
+
+	# Check the header k3s writes into the generated config first: it names
+	# the template the service applied. A version 3 config (or a config whose
+	# header points at config-v3.toml.tmpl) always uses config-v3.toml.tmpl,
+	# even when config.toml.tmpl is also present.
+	if grep -q "Use config-v3.toml.tmpl instead" "${host_containerd_conf_file}" 2>/dev/null; then
+		echo "${v3_tmpl}"
+		return
+	fi
+
+	# config-v3.toml.tmpl present: the service applies it. When
+	# config.toml.tmpl is also present it is ignored (verified on k3s
+	# v1.37.4, regardless of file creation order) -- including while the
+	# current config is still a version 2 config generated from
+	# config.toml.tmpl before config-v3.toml.tmpl appeared.
+	if [ -f "${v3_tmpl}" ]; then
+		echo "${v3_tmpl}"
+		return
+	fi
+
+	# Only config.toml.tmpl present: the service renders a version 2 config
+	# from it.
+	if [ -f "${v2_tmpl}" ]; then
+		echo "${v2_tmpl}"
+		return
+	fi
+
+	# No templates: a version 3 config (or a config whose header mentions
+	# config-v3.toml.tmpl) uses the version 3 template path; default to the
+	# legacy template path.
+	local version
+	version=$(get_containerd_config_version)
+	if [ "${version}" == "3" ] ||
+		grep -q "config-v3.toml.tmpl" "${host_containerd_conf_file}" 2>/dev/null; then
+		echo "${v3_tmpl}"
+		return
+	fi
+
+	echo "${v2_tmpl}"
+}
+
 function drop_empty_containerd_tables() {
 	# dasel's delete leaves the (now empty) table headers behind; drop empty
 	# table headers under the given key chain (e.g., the version 2 CRI
@@ -789,25 +864,31 @@ function get_default_runtime_systemd_cgroup() {
 	echo "${systemd_cgroup}"
 }
 
-# On RKE2/k3s the containerd config file is regenerated from the
-# config.toml.tmpl template in the same directory on every start of the
-# rke2-agent/k3s/k3s-agent service (issue #1000): a config.toml-only edit
-# is ephemeral and doesn't survive a restart. Append the sysbox-runc runtime
-# section to the template as well, so the generated config carries it too.
+# On RKE2/k3s the containerd config file is regenerated from a template in
+# the same directory on every start of the rke2-agent/k3s/k3s-agent service
+# (issue #1000): a config.toml-only edit is ephemeral and doesn't survive a
+# restart. Append the sysbox-runc runtime section to the template the service
+# actually applies (see get_containerd_conf_template), so the generated config
+# carries it too.
 #
 # The template is a Go template; appending a standalone TOML table at the end
 # of the file is safe as long as the template doesn't end inside an unclosed
-# template action (rare), and a backup of the original template is kept.
-# A marked block is appended (see the marker comment), so cleanup can remove
-# exactly what was added.
+# template action (rare), and a backup of the original template is kept
+# (<template>.sysbox-bak, so the backup is named per template). A marked block
+# is appended (see the marker comment), so cleanup can remove exactly what was
+# added.
+#
+# The section appended matches the config version the template generates:
+# config-v3.toml.tmpl yields a version 3 config (version 3 CRI section),
+# config.toml.tmpl yields a version 2 config (version 2 CRI section).
 #
 # This is a no-op on hosts whose config file is not template-managed (e.g.,
 # kubeadm/containerd with /etc/containerd). Return status: 0 if the template
 # carries the sysbox-runc section (already, or appended now), 1 if it is an
-# RKE2/k3s host but the template is missing or couldn't be patched.
+# RKE2/k3s host but the applicable template is missing or couldn't be patched.
+# The template is never created here: on a version 3 k3s host, creating
+# config.toml.tmpl would make the service downgrade the config to version 2.
 function patch_containerd_conf_template() {
-	local tmpl="${host_containerd_conf_file}.tmpl"
-
 	# Only relevant where the config file is template-managed.
 	case "${host_containerd_conf_file}" in
 	*/rancher/rke2/*|*/rancher/k3s/*)
@@ -817,8 +898,12 @@ function patch_containerd_conf_template() {
 		;;
 	esac
 
+	local tmpl
+	tmpl=$(get_containerd_conf_template)
+
 	if [ ! -f "${tmpl}" ]; then
 		echo "WARNING: ${tmpl} not found; on RKE2/k3s the runtime registration in ${host_containerd_conf_file} is ephemeral and will be lost when the service regenerates it" >&2
+		echo "WARNING: to make the registration survive restarts, create the applicable template (${tmpl##*/}) next to the config file and re-run; sysbox-deploy-k8s does not create it (creating config.toml.tmpl on a version 3 host downgrades the config to version 2)" >&2
 		return 1
 	fi
 
@@ -827,10 +912,17 @@ function patch_containerd_conf_template() {
 		return 0
 	fi
 
-	# Same section and options as the config.toml edit above, so the
-	# generated config matches the section containerd reads for this version.
+	# Append the section matching the config version this template generates:
+	# config-v3.toml.tmpl -> version 3, config.toml.tmpl -> version 2.
 	local config_version
-	config_version=$(get_containerd_config_version)
+	case "${tmpl}" in
+	*config-v3.toml.tmpl)
+		config_version="3"
+		;;
+	*)
+		config_version="2"
+		;;
+	esac
 
 	local toml_prefix
 	local cri_prefix
@@ -868,33 +960,58 @@ function patch_containerd_conf_template() {
 	return 0
 }
 
-# Remove the sysbox-runc block appended to the config.toml.tmpl template by
-# patch_containerd_conf_template() (marked block: marker comment through end
-# of file), so the runtime doesn't come back when the service regenerates the
-# config on cleanup. Returns 0 if a marked block was removed, 1 otherwise
-# (no template, or no block appended by sysbox -- e.g., a user-maintained
-# section is left alone).
+# Remove the sysbox-runc block appended to an RKE2/k3s containerd config
+# template by patch_containerd_conf_template() (marked block: marker comment
+# through end of file), so the runtime doesn't come back when the service
+# regenerates the config on cleanup. Both template schemes are checked
+# (config.toml.tmpl and config-v3.toml.tmpl), so a block appended to either is
+# removed even if the applicable template changed since. Returns 0 if a marked
+# block was removed, 1 otherwise (no template, or no block appended by sysbox
+# -- e.g., a user-maintained section is left alone).
 function remove_containerd_sysbox_runc_tmpl_section() {
-	local tmpl="${host_containerd_conf_file}.tmpl"
 	local marker="MARKER: sysbox-runc runtime section appended by sysbox-deploy-k8s"
+	local dir
+	dir=$(dirname "${host_containerd_conf_file}")
 
-	if [ ! -f "${tmpl}" ] || ! grep -q "${marker}" "${tmpl}"; then
-		return 1
-	fi
+	local removed="false"
+	local tmpl
+	for tmpl in "${dir}/config.toml.tmpl" "${dir}/config-v3.toml.tmpl"; do
+		if [ ! -f "${tmpl}" ] || ! grep -q "${marker}" "${tmpl}"; then
+			continue
+		fi
 
-	# Note: content a user may have appended after the marked block would be
-	# removed as well (the block is expected to run to the end of the file).
-	local marker_line
-	marker_line=$(grep -n "${marker}" "${tmpl}" | head -1 | cut -d: -f1)
-	if head -n "$((marker_line - 1))" "${tmpl}" >"${tmpl}.tmp"; then
-		mv "${tmpl}.tmp" "${tmpl}"
-		echo "Removed sysbox-runc runtime section from ${tmpl} ..."
+		# Note: content a user may have appended after the marked block would
+		# be removed as well (the block is expected to run to the end of the
+		# file).
+		local marker_line
+		marker_line=$(grep -n "${marker}" "${tmpl}" | head -1 | cut -d: -f1)
+		if head -n "$((marker_line - 1))" "${tmpl}" >"${tmpl}.tmp"; then
+			mv "${tmpl}.tmp" "${tmpl}"
+			echo "Removed sysbox-runc runtime section from ${tmpl} ..."
+			removed="true"
+		else
+			rm -f "${tmpl}.tmp"
+			echo "WARNING: failed to remove the sysbox-runc section from ${tmpl}" >&2
+		fi
+	done
+
+	if [ "${removed}" == "true" ]; then
 		return 0
-	else
-		rm -f "${tmpl}.tmp"
-		echo "WARNING: failed to remove the sysbox-runc section from ${tmpl}" >&2
-		return 1
 	fi
+	return 1
+}
+
+# Echo the name of the k3s/rke2 service that manages containerd on this node
+# (for user-facing messages), or a generic hint if none is detected active.
+function get_k8s_service_name() {
+	local svc
+	for svc in k3s-agent k3s rke2-agent rke2; do
+		if systemctl is-active --quiet "${svc}"; then
+			echo "${svc}"
+			return
+		fi
+	done
+	echo "k3s/rke2-agent"
 }
 
 # Configure containerd for the sysbox-runc runtime.
@@ -903,11 +1020,16 @@ function remove_containerd_sysbox_runc_tmpl_section() {
 #   0: sysbox-runc is configured in the config file and containerd was
 #      restarted, so the runtime handler should show up at the kubelet.
 #   1: the containerd config file was not found; nothing was configured.
-#   3: the config file was updated, but containerd could not be restarted
-#      (e.g., on RKE2/k3s, where containerd runs under rke2-agent/k3s and
-#      there is no containerd.service). The runtime will only be
-#      registered when containerd restarts: callers must not wait for the
+#   3: the config file was updated, but containerd could not be restarted for
+#      a reason other than RKE2/k3s service management. The runtime will only
+#      be registered when containerd restarts: callers must not wait for the
 #      runtime handler in this case.
+#   4: the config file was updated on an RKE2/k3s node, where containerd is
+#      managed by the k3s/rke2(-agent) service (there is no containerd.service).
+#      The runtime is registered only after that service is restarted;
+#      sysbox-deploy-k8s doesn't restart it (that would take down this
+#      daemonset), so callers must not wait for the runtime handler and should
+#      tell the operator to restart the service.
 function config_containerd_for_sysbox() {
 	echo "Adding Sysbox to containerd config ..."
 
@@ -988,14 +1110,22 @@ function config_containerd_for_sysbox() {
 
 	echo "Restarting containerd to apply changes ..."
 	if ! systemctl restart containerd; then
-		# On RKE2/k3s there is no containerd.service: containerd runs
-		# under the rke2-agent/k3s service, which can't be restarted from
-		# here without taking down this daemonset with it. Report the
-		# config as written-but-not-applied (status 3) so callers don't
-		# wait for a runtime handler that can't show up until containerd
-		# restarts.
+		# On RKE2/k3s there is no containerd.service: containerd runs under
+		# the k3s/rke2(-agent) service. Restarting that service from here
+		# would take down this daemonset (and the node's runtime) mid-install,
+		# so don't: report the config as written-but-not-applied and leave the
+		# restart to the operator (status 4). Callers must not wait for a
+		# runtime handler that can't show up until then.
+		case "${host_containerd_conf_file}" in
+		*/rancher/rke2/*|*/rancher/k3s/*)
+			local svc
+			svc=$(get_k8s_service_name)
+			echo "WARNING: failed to restart containerd; on RKE2/k3s containerd is managed by the k3s/rke2 service" >&2
+			echo "WARNING: restart the ${svc} service (or the node) to register the sysbox-runc runtime; sysbox-deploy-k8s does not restart it automatically to avoid taking down this daemonset" >&2
+			return 4
+			;;
+		esac
 		echo "WARNING: failed to restart containerd; the config change takes effect on the next containerd restart" >&2
-		echo "WARNING: on RKE2/k3s containerd is managed by the rke2-agent/k3s service; restart it (or the node) to register the sysbox-runc runtime" >&2
 		return 3
 	fi
 
@@ -1216,7 +1346,9 @@ function is_supported_k8s_version() {
 	if [[ "$ver" == "v1.32" ]] ||
 		[[ "$ver" == "v1.33" ]] ||
 		[[ "$ver" == "v1.34" ]] ||
-		[[ "$ver" == "v1.35" ]] ; then
+		[[ "$ver" == "v1.35" ]] ||
+		[[ "$ver" == "v1.36" ]] ||
+		[[ "$ver" == "v1.37" ]] ; then
 		return
 	fi
 
@@ -1718,12 +1850,21 @@ function main() {
 				1)
 					echo "WARNING: failed to configure containerd for sysbox-runc" >&2
 					;;
+				4)
+					# RKE2/k3s node: containerd is managed by the
+					# k3s/rke2(-agent) service. The config is written but the
+					# runtime is registered only after that service restarts;
+					# don't restart it here (it would take down this
+					# daemonset) and don't wait for a runtime handler that
+					# can't show up yet. Proceed to untaint as usual.
+					echo "WARNING: sysbox-runc runtime will be registered when the k3s/rke2 service is restarted" >&2
+					echo "WARNING: restart the $(get_k8s_service_name) service (or the node) to register the sysbox-runc runtime" >&2
+					;;
 				*)
 					# The config was updated but containerd could not be
-					# restarted (e.g., on RKE2/k3s there is no
-					# containerd.service): don't wait for a runtime
-					# handler that can't show up until containerd
-					# restarts; warn and proceed to untaint as usual.
+					# restarted: don't wait for a runtime handler that can't
+					# show up until containerd restarts; warn and proceed to
+					# untaint as usual.
 					echo "WARNING: sysbox-runc runtime will be registered when containerd restarts" >&2
 					;;
 				esac

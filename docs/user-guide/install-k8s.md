@@ -60,6 +60,8 @@ Sysbox is supported on the following Kubernetes versions:
 -   Kubernetes v1.33.\*
 -   Kubernetes v1.34.\*
 -   Kubernetes v1.35.\*
+-   Kubernetes v1.36.\*
+-   Kubernetes v1.37.\*
 
 For consistency purposes, we strive to match the official Kubernetes' release
 cadence as closely as possible. This translates into previously supported
@@ -106,6 +108,18 @@ and configure K8s to use CRI-O instead of containerd.
 Usage of the customized CRI-O is not ideal and makes the Sysbox installation
 on the cluster slower. Thus we recommend that the K8s cluster have containerd v2.0.5
 or above. K8s clusters v1.34 and later typically carry such versions of containerd.
+
+**NOTE:** On k3s (v1.37+) and RKE2 (v1.33+) nodes the containerd config is
+regenerated from a template next to `config.toml` on every service start:
+`config-v3.toml.tmpl` (version 3 config) or `config.toml.tmpl` (version 2
+config). The sysbox-deploy-k8s installer appends the `sysbox-runc` runtime
+section to the template the service actually applies. When both templates are
+present the service applies `config-v3.toml.tmpl` and ignores
+`config.toml.tmpl` (verified on k3s v1.37.4, regardless of file creation
+order). On a version 3 config -- the k3s v1.37+ / containerd 2.x default --
+operators should therefore create `config-v3.toml.tmpl` (e.g., containing
+`{{ template "base" . }}`) so the registration survives restarts; creating
+`config.toml.tmpl` instead switches the node to a version 2 config.
 
 ## Installation of Sysbox
 
