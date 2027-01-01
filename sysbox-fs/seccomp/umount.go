@@ -17,6 +17,7 @@
 package seccomp
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/nestybox/sysbox-fs/domain"
 	"github.com/nestybox/sysbox-fs/fuse"
+	"github.com/nestybox/sysbox-fs/nsenter"
 	"github.com/sirupsen/logrus"
 )
 
@@ -455,10 +457,15 @@ func (u *umountSyscallInfo) processUmount(
 		false,
 	)
 
-	// Launch nsenter-event.
-	err := nss.SendRequestEvent(event)
+	// Launch nsenter-event; if the agent dies before reporting its pid (e.g.,
+	// it can't enter the process' namespaces; nestybox/sysbox#1072), resume
+	// the request with CONTINUE instead of failing it (see sendUmountEvent).
+	cont, err := u.sendUmountEvent(nss, event, "umount")
 	if err != nil {
 		return nil, err
+	}
+	if cont {
+		return u.tracer.createContinueResponse(u.reqId), nil
 	}
 
 	// Obtain nsenter-event response.
@@ -472,6 +479,37 @@ func (u *umountSyscallInfo) processUmount(
 	}
 
 	return u.tracer.createSuccessResponse(u.reqId), nil
+}
+
+// sendUmountEvent launches the nsenter-event for an umount request
+// dispatched on behalf of the requesting process.
+//
+// If the agent's parent process dies before reporting the first-child pid
+// (nsenter.ErrFirstChildPid) -- e.g., because the agent can't enter the
+// process' namespaces when its mount namespace is owned by a user namespace
+// nested in the container's (nestybox/sysbox#1072) -- report that the
+// request must be resumed with CONTINUE instead: the kernel then applies
+// the unmount with the process' own privileges (the behavior up to 0.7.0).
+// This mirrors sendMountEvent() for mount requests; the same TOCTOU notes
+// there apply, and it is safe for umounts: the kernel only unmounts what
+// the requesting process can unmount with its own privileges, and mounts
+// inherited read-only from a parent mount namespace stay locked.
+func (u *umountSyscallInfo) sendUmountEvent(
+	nss domain.NSenterServiceIface,
+	event domain.NSenterEventIface,
+	op string) (bool, error) {
+
+	err := nss.SendRequestEvent(event)
+	if err == nil {
+		return false, nil
+	}
+
+	if errors.Is(err, nsenter.ErrFirstChildPid) {
+		logrus.Warnf("nsenter agent for the %s of pid %d died before reporting its pid (%v); resuming with CONTINUE", op, u.pid, err)
+		return true, nil
+	}
+
+	return false, err
 }
 
 // Build instructions payload required to unmount a sysbox-fs base mount (and

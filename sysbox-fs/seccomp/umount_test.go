@@ -1,11 +1,13 @@
 package seccomp
 
 import (
+	"errors"
 	"os"
 	"reflect"
 	"testing"
 
 	"github.com/nestybox/sysbox-fs/domain"
+	"github.com/nestybox/sysbox-fs/nsenter"
 )
 
 // umountDispatchParser models a parser that sees the unmount target as a
@@ -95,6 +97,41 @@ func TestUmountOrdinaryProcessDispatched(t *testing.T) {
 		if len(nss.reqs) != 1 {
 			t.Fatalf("%s unmount: expected one nsenter request, got %d", fstype, len(nss.reqs))
 		}
+	}
+}
+
+// If the nsenter agent dies before reporting its first-child pid (e.g., it
+// can't enter the process' namespaces; nestybox/sysbox#1072), the unmount
+// of a base proc/sysfs mount must be resumed with CONTINUE (the kernel
+// applies it with the process' own privileges) instead of failing, just
+// like mount requests are (see sendMountEvent in mount.go).
+func TestUmountAgentDiedContinue(t *testing.T) {
+	for _, fstype := range []string{"proc", "sysfs"} {
+		t.Run(fstype, func(t *testing.T) {
+			u, nss := dispatchUmountRequest(fstype)
+			nss.sendErr = nsenter.ErrFirstChildPid
+
+			got, err := u.process()
+			want := u.tracer.createContinueResponse(u.reqId)
+			if err != nil || !reflect.DeepEqual(got, want) || len(nss.reqs) != 1 {
+				t.Fatalf("%s unmount not resumed with CONTINUE after the agent died: response=%+v error=%v nsenter-requests=%d",
+					fstype, got, err, len(nss.reqs))
+			}
+		})
+	}
+}
+
+// Failures of the nsenter dispatch other than the agent dying before
+// reporting its pid must keep failing the unmount (they are reported to the
+// seccomp layer, which turns them into an error response), not be silently
+// resumed with CONTINUE.
+func TestUmountAgentOtherError(t *testing.T) {
+	u, nss := dispatchUmountRequest("proc")
+	nss.sendErr = errors.New("boom")
+
+	got, err := u.process()
+	if err == nil || err.Error() != "boom" || got != nil {
+		t.Fatalf("expected the nsenter dispatch failure to propagate: response=%+v error=%v", got, err)
 	}
 }
 
