@@ -28,15 +28,27 @@ import (
 type zombieReaper struct {
 	mu     sync.RWMutex
 	signal chan bool
+
+	// pending holds the pids of nsenter parent processes that are
+	// abandoned on SendRequest() error paths without any Wait() taking
+	// over for them. The reaper only ever waits on these pids: a
+	// process-wide wait4(-1) sweep would also collect children owned by
+	// exec.Cmd — e.g. the fusermount3 helpers launched by the FUSE
+	// library — making their Wait() fail with ECHILD and container
+	// pre-registration fail intermittently under concurrency
+	// (nestybox/sysbox#1044).
+	pending   map[int]struct{}
+	pendingMu sync.Mutex
 }
 
 func newZombieReaper() *zombieReaper {
 
 	zr := &zombieReaper{
-		signal: make(chan bool),
+		signal:  make(chan bool),
+		pending: map[int]struct{}{},
 	}
 
-	go reaper(zr.signal, &zr.mu)
+	go reaper(zr.signal, &zr.mu, zr)
 	return zr
 }
 
@@ -57,6 +69,24 @@ func (zr *zombieReaper) nsenterReapReq() {
 	}
 }
 
+// trackParent registers the given nsenter parent process with the reaper, so
+// the reaper collects it once it turns into a zombie. Use on the SendRequest()
+// error paths that abandon the process without waiting on it; the reaper only
+// ever collects pids registered here (see pending).
+func (zr *zombieReaper) trackParent(p *os.Process) {
+	zr.pendingMu.Lock()
+	defer zr.pendingMu.Unlock()
+
+	zr.pending[p.Pid] = struct{}{}
+}
+
+func (zr *zombieReaper) untrack(pid int) {
+	zr.pendingMu.Lock()
+	defer zr.pendingMu.Unlock()
+
+	delete(zr.pending, pid)
+}
+
 // reapProcessAsync waits for the given process in a background goroutine
 // and triggers a reaper sweep when it exits. Use this at the end of an
 // nsenter operation so the caller can release the RLock without blocking
@@ -69,7 +99,7 @@ func (zr *zombieReaper) reapProcessAsync(p *os.Process) {
 }
 
 // Go-routine that performs reaping
-func reaper(signal chan bool, mu *sync.RWMutex) {
+func reaper(signal chan bool, mu *sync.RWMutex, zr *zombieReaper) {
 	var wstatus syscall.WaitStatus
 
 	for {
@@ -85,16 +115,33 @@ func reaper(signal chan bool, mu *sync.RWMutex) {
 		for !mu.TryLock() {
 			time.Sleep(time.Millisecond * 100)
 		}
-		for {
-			// WNOHANG: if there is no child to reap, don't block
-			wpid, err := syscall.Wait4(-1, &wstatus, syscall.WNOHANG, nil)
-			if err != nil || wpid == 0 {
-				logrus.Infof("reaper: nothing to reap")
-				break
+
+		zr.pendingMu.Lock()
+		pids := make([]int, 0, len(zr.pending))
+		for pid := range zr.pending {
+			pids = append(pids, pid)
+		}
+		zr.pendingMu.Unlock()
+
+		for _, pid := range pids {
+			// WNOHANG: if the process hasn't exited yet, don't block;
+			// retry on a later sweep.
+			wpid, err := syscall.Wait4(pid, &wstatus, syscall.WNOHANG, nil)
+			if err != nil {
+				// The process is no longer our child (collected elsewhere):
+				// drop it from the pending set.
+				logrus.Debugf("reaper: pid %d no longer waitable: %v", pid, err)
+				zr.untrack(pid)
+				continue
+			}
+			if wpid == 0 {
+				continue
 			}
 
 			logrus.Infof("reaper: reaped pid %d", wpid)
+			zr.untrack(pid)
 		}
+
 		mu.Unlock()
 	}
 }

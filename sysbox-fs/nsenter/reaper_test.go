@@ -99,3 +99,67 @@ func TestReapProcessAsyncReleasesCallerPromptly(t *testing.T) {
 		t.Fatalf("child exited prematurely: reapProcessAsync should not wait synchronously: %v", err)
 	}
 }
+
+// TestReaperDoesNotStealExecCmdChildren verifies that a reaper sweep never
+// collects a child owned by exec.Cmd — like the fusermount3 helpers launched
+// by the FUSE library — leaving the library's Wait() to collect it.
+//
+// This is a regression test for nestybox/sysbox#1044: the reaper used to run
+// a process-wide wait4(-1) sweep, which collected the fusermount3 child before
+// the FUSE library's exec.Cmd.Wait() did, making Wait() fail with ECHILD
+// ("fusermount: waitid: no child processes") and container pre-registration
+// fail intermittently under concurrent container creation.
+func TestReaperDoesNotStealExecCmdChildren(t *testing.T) {
+	cmd := exec.Command("sleep", "0.2")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("failed to start child: %v", err)
+	}
+
+	// Wait until the child has exited: it is now a zombie that nobody has
+	// collected yet.
+	time.Sleep(600 * time.Millisecond)
+
+	zr := newZombieReaper()
+	zr.nsenterReapReq()
+
+	// Give the sweep time to run. With the old process-wide wait4(-1)
+	// sweep, the child would be collected here.
+	time.Sleep(600 * time.Millisecond)
+
+	// The child must still be ours to collect: Wait() must succeed.
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("reaper stole the exec.Cmd child (Wait failed: %v): it must only reap tracked nsenter parents", err)
+	}
+}
+
+// TestReaperCollectsTrackedParent verifies that the reaper collects an nsenter
+// parent process registered with trackParent() once it turns into a zombie
+// (the error paths of SendRequest() abandon the process without waiting on
+// it).
+func TestReaperCollectsTrackedParent(t *testing.T) {
+	cmd := exec.Command("sleep", "0.2")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("failed to start child: %v", err)
+	}
+
+	zr := newZombieReaper()
+	zr.trackParent(cmd.Process)
+
+	// Wait for the child to exit and become a zombie, then run a sweep.
+	time.Sleep(600 * time.Millisecond)
+	zr.nsenterReapReq()
+	time.Sleep(600 * time.Millisecond)
+
+	zr.pendingMu.Lock()
+	pending := len(zr.pending)
+	zr.pendingMu.Unlock()
+	if pending != 0 {
+		t.Fatalf("reaper did not collect the tracked nsenter parent (%d pids still pending)", pending)
+	}
+
+	// The reaper collected the child: waiting on its pid must now fail.
+	var wstatus syscall.WaitStatus
+	if _, err := syscall.Wait4(cmd.Process.Pid, &wstatus, 0, nil); err == nil {
+		t.Fatal("tracked child was not reaped by the reaper")
+	}
+}

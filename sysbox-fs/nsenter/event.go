@@ -635,6 +635,12 @@ func (e *NSenterEvent) SendRequest() error {
 	if _, err := io.Copy(e.parentPipe, bytes.NewReader(r.Serialize())); err != nil {
 		logrus.Warnf("Error copying payload to pipe: %s", err)
 		if !e.Async {
+			// The parent process is abandoned without a Wait() taking
+			// over for it: hand it to the reaper, which collects only
+			// tracked pids, instead of a process-wide sweep that could
+			// steal exec.Cmd children (e.g. fusermount3; see
+			// nestybox/sysbox#1044).
+			e.reaper.trackParent(cmd.Process)
 			e.reaper.nsenterReapReq()
 		}
 		return errors.New("Error copying payload to pipe")
@@ -649,6 +655,9 @@ func (e *NSenterEvent) SendRequest() error {
 	if err := decoder.Decode(&pid); err != nil {
 		logrus.Warnf("Error receiving first-child pid: %s", err)
 		if !e.Async {
+			// Same as above: the reaper collects the abandoned parent
+			// process (nestybox/sysbox#1044).
+			e.reaper.trackParent(cmd.Process)
 			e.reaper.nsenterReapReq()
 		}
 		return errors.New("Error receiving first-child pid")
