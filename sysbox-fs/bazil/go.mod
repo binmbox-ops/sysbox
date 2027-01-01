@@ -1,12 +1,12 @@
 module github.com/nestybox/sysbox-fs/bazil
 
-go 1.19
+go 1.26.0
 
 require (
 	bazil.org/fuse v0.0.0-00010101000000-000000000000
 	github.com/dvyukov/go-fuzz v0.0.0-20220726122315-1d375ef9f9f6
 	github.com/tv42/httpunix v0.0.0-20191220191345-2ba4b9c3382c
-	golang.org/x/sys v0.4.0
+	golang.org/x/sys v0.51.0
 )
 
 require (

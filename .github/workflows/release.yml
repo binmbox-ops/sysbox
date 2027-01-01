@@ -28,7 +28,7 @@ permissions:
 env:
   # The go.mod files require >= 1.24.0 (sysbox-fs: 1.25.0); toolchain
   # switching handles the rest.
-  GO_VERSION: '1.25.4'
+  GO_VERSION: '1.26.12'
 
 jobs:
   binaries:

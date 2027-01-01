@@ -1,6 +1,6 @@
 module github.com/nestybox/sysbox-ipc
 
-go 1.24.0
+go 1.26.0
 
 require (
 	github.com/golang/protobuf v1.5.4
@@ -10,9 +10,9 @@ require (
 	github.com/opencontainers/runc v1.1.4
 	github.com/opencontainers/runtime-spec v1.1.1-0.20230823135140-4fec88fd00a4
 	github.com/sirupsen/logrus v1.10.2
-	golang.org/x/sys v0.38.0
-	google.golang.org/grpc v1.75.1
-	google.golang.org/protobuf v1.36.10
+	golang.org/x/sys v0.51.0
+	google.golang.org/grpc v1.84.1
+	google.golang.org/protobuf v1.36.11
 )
 
 require (
@@ -27,9 +27,9 @@ require (
 	github.com/nestybox/sysbox-libs/utils v0.0.0-00010101000000-000000000000 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/spf13/afero v1.4.1 // indirect
-	golang.org/x/net v0.43.0 // indirect
-	golang.org/x/text v0.28.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20250825161204-c5933d9347a5 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800 // indirect
 	gopkg.in/hlandau/service.v1 v1.0.7 // indirect
 )
 

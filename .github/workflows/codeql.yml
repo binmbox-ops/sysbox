@@ -29,7 +29,7 @@ permissions:
 
 env:
   # Same pin as ci.yml.
-  GO_VERSION: '1.25.4'
+  GO_VERSION: '1.26.12'
   GO_MODULES: 'sysbox-runc sysbox-fs sysbox-mgr sysbox-ipc'
 
 jobs:

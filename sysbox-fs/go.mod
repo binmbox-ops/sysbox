@@ -1,6 +1,6 @@
 module github.com/nestybox/sysbox-fs
 
-go 1.25.0
+go 1.26.0
 
 require (
 	bazil.org/fuse v0.0.0-00010101000000-000000000000
@@ -20,8 +20,8 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/urfave/cli v1.22.14
 	github.com/vishvananda/netlink v1.1.0
-	golang.org/x/sys v0.45.0
-	google.golang.org/grpc v1.83.1
+	golang.org/x/sys v0.51.0
+	google.golang.org/grpc v1.84.1
 	gopkg.in/hlandau/service.v1 v1.0.7
 )
 
@@ -29,7 +29,7 @@ require (
 	cyphar.com/go-pathrs v0.2.1 // indirect
 	github.com/Masterminds/semver v1.5.0 // indirect
 	github.com/checkpoint-restore/go-criu/v4 v4.1.0 // indirect
-	github.com/cilium/ebpf v0.3.0 // indirect
+	github.com/cilium/ebpf v0.22.0 // indirect
 	github.com/containerd/console v1.0.5 // indirect
 	github.com/coreos/go-systemd/v22 v22.1.0 // indirect
 	github.com/cpuguy83/go-md2man/v2 v2.0.2 // indirect
@@ -59,9 +59,9 @@ require (
 	github.com/vishvananda/netns v0.0.0-20191106174202-0a2b9b5464df // indirect
 	github.com/willf/bitset v1.1.11 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
-	golang.org/x/net v0.55.0 // indirect
-	golang.org/x/text v0.37.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
 
