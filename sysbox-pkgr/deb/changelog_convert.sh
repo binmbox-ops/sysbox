@@ -146,8 +146,9 @@ function main() {
             # If an 'unreleased' entry is found (usually the first / top-most
             # line in changelog file), then we will honor the tag present in the
             # 'version' file. For all other entries we will exclusively rely on
-            # tags present in the changelog file.
-            if echo ${line} | egrep -q "unreleased"; then
+            # tags present in the changelog file. Case-insensitive: the
+            # changelog heading is "## [X.Y.Z] - Unreleased" (capitalized).
+            if echo ${line} | grep -qi "unreleased"; then
                 unreleased=true
                 currTag=${versionTag}
             else
