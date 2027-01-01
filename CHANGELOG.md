@@ -1,6 +1,15 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## [0.7.5] - 2027-01-01
+### Fixed
+* sysbox-fs: resume mount, umount and sysfs/procfs mount requests from processes in nested user namespaces (bubblewrap, `unshare -Urm`, rootless container engines) — they are no longer dispatched to an nsenter agent that cannot join the nested namespaces (#1072, #1062).
+* sysbox-runc: mount sysfs in the container's network namespace, so `/sys/class/net` exposes the container's interfaces instead of the host's topology (#1041).
+* sysbox-runc: perform the Docker embedded DNS (127.0.0.11) aliasing at container start for Docker >= 28, which removed the libnetwork prestart hook; handles read-only bind-mounted `resolv.conf` and enables `route_localnet` inside the container's netns (#1063).
+* sysbox-fs/nsenter: reap only the tracked nsenter parent processes instead of a process-wide `wait4(-1)` sweep, fixing intermittent `fusermount3` waitid/ECHILD failures during concurrent container creation (#1044).
+* sysbox-fs: make the shared-memory sysctl namespacing check hang-proof (raw syscalls in the child, bounded parent wait with a kill timeout), so startup cannot hang when another thread holds a runtime/allocator lock at clone time (#1047).
+* sysbox-pkgr/k8s: register the `sysbox-runc` runtime in the containerd config v3 section that containerd 2.x reads (repairing nodes configured by earlier installers and dropping stale v2 entries); detect the RKE2 and k3s containerd config paths; keep the registration in `config.toml.tmpl` on template-managed nodes so it survives service restarts; copy the default runtime's cgroup driver; wait for the kubelet to report the handler before removing the startup taint (#1000).
+
 ## [0.7.4] - 2027-01-01
 ### Added
 * CI: security scanning workflows — CodeQL (Go), gosec + govulncheck + Trivy (dependencies and config), with SARIF results uploaded to the Security tab.
