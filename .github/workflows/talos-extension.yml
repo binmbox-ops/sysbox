@@ -315,6 +315,8 @@ jobs:
             --push
 
       - name: Generate Talos boot assets
+        # imager v1.15.0 requires an explicit profile argument; use the
+        # built-in 'iso' profile (bootable installer media).
         run: |
           set -eu
           version="$(tr -d '[:space:]' < VERSION)"
@@ -322,6 +324,7 @@ jobs:
           docker run --rm --network host \
             -v "${PWD}/out/talos:/out" \
             "ghcr.io/siderolabs/imager:${TALOS_VERSION}" \
+            iso \
             --arch amd64 \
             --system-extension-image "${EXT_IMAGE}:${version}" \
             --output /out
@@ -337,6 +340,7 @@ jobs:
           docker run --rm --network host \
             -v "${PWD}/out/heimdall:/out" \
             "ghcr.io/heimdallos/imager:${HEIMDALL_VERSION}" \
+            iso \
             --arch amd64 \
             --system-extension-image "${EXT_IMAGE}:${version}" \
             --output /out
