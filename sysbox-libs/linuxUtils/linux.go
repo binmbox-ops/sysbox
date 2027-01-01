@@ -33,7 +33,6 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/afero"
 	"golang.org/x/sys/unix"
-	setxid "gopkg.in/hlandau/service.v1/daemon/setuid"
 )
 
 // Afero FS for unit-testing purposes.
@@ -479,10 +478,16 @@ func ShmSysctlUserNamespaced() (bool, error) {
 		// namespaced shm sysctls (>= 6.9) the sysctl files are owned by
 		// the user-ns root, on older kernels by the global root, so only
 		// the user-ns root can tell the two cases apart.
-		if setxid.Setresuid(0, 0, 0) != nil {
+		//
+		// Use the raw syscalls from golang.org/x/sys/unix: the cgo-based
+		// wrappers (e.g., gopkg.in/hlandau/service.v1/daemon/setuid) may
+		// take a libc/runtime lock held by another thread at clone time,
+		// which is exactly the hang this fork-without-exec child must
+		// avoid (nestybox/sysbox#1047).
+		if unix.Setresuid(0, 0, 0) != nil {
 			unix.Exit(1)
 		}
-		if setxid.Setresgid(0, 0, 0) != nil {
+		if unix.Setresgid(0, 0, 0) != nil {
 			unix.Exit(1)
 		}
 
@@ -509,14 +514,14 @@ func ShmSysctlUserNamespaced() (bool, error) {
 	childPid := int(pid)
 	logrus.Debugf("- shm ns check: spawning child process (%d) into user-ns and ipc ns", childPid)
 
-	reapChild := func() {
-		var wstatus syscall.WaitStatus
-		syscall.Wait4(childPid, &wstatus, 0, nil)
-	}
-
 	childKill := func() {
 		unix.Kill(childPid, unix.SIGKILL)
-		reapChild()
+		// Reap non-blocking: a blocking Wait4 here would hang if the
+		// child is stuck in D-state (which is what this bounded wait is
+		// meant to survive). A zombie left behind is harmless and gets
+		// reparented once the stuck child unwinds.
+		var wstatus syscall.WaitStatus
+		syscall.Wait4(childPid, &wstatus, syscall.WNOHANG, nil)
 	}
 
 	// Write the user-ns mappings (the child is waiting for them).
@@ -575,7 +580,14 @@ func ShmSysctlUserNamespaced() (bool, error) {
 			}
 		}
 
-		if err != nil && err != syscall.ECHILD {
+		if err != nil && err == syscall.ECHILD {
+			// The child is ours; ECHILD means it was already reaped or
+			// is no longer our child. There is nothing left to wait for:
+			// bail out instead of spinning until the timeout.
+			return false, fmt.Errorf("shm sysctl namespacing check child (%d) is no longer waitable: %w", childPid, err)
+		}
+
+		if err != nil {
 			childKill()
 			return false, err
 		}

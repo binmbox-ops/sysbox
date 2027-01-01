@@ -147,7 +147,10 @@ func (hs *handlerService) Setup(
 	// Check if the kernel supports writing to /proc/sys/kernel/shm* sysctls from a user-ns
 	shmSysctlUserNamespaced, err := linuxUtils.ShmSysctlUserNamespaced()
 	if err != nil {
-		logrus.Warnf("Unable to check if host supports writes to /proc/sys/kernel/shm* from user-ns")
+		// Fail open (the check's result stays false and the work-around is
+		// applied), but surface the error: a silent false would hide the
+		// real reason the check didn't run.
+		logrus.Errorf("Unable to check if host supports writes to /proc/sys/kernel/shm* from user-ns: %v", err)
 	} else {
 		if shmSysctlUserNamespaced {
 			logrus.Infof("Host supports writes to /proc/sys/kernel/shm* from user-ns")
