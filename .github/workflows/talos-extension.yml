@@ -150,7 +150,7 @@ jobs:
           if-no-files-found: error
 
   installer-qcow2:
-    name: custom Talos ${{ env.TALOS_VERSION }} nocloud qcow2
+    name: custom Talos nocloud qcow2 installer
     runs-on: ubuntu-latest
     needs: [binaries, helpers]
     timeout-minutes: 45
@@ -178,8 +178,8 @@ jobs:
           cp dl/binaries/sysbox-fs/build/amd64/sysbox-fs         bin/sysbox-fs
           cp dl/binaries/sysbox-mgr/build/amd64/sysbox-mgr       bin/sysbox-mgr
           cp dl/binaries/sysbox-runc/contrib/cmd/recvtty/recvtty bin/recvtty
-          cp dl/helpers/_helpers-out/rsync                       bin/rsync
-          cp dl/helpers/_helpers-out/fusermount3                 bin/fusermount3
+          cp dl/helpers/rsync                                   bin/rsync
+          cp dl/helpers/fusermount3                             bin/fusermount3
           ls -l bin
 
       - name: Start local registry
@@ -262,7 +262,7 @@ jobs:
           if-no-files-found: error
 
   boot-assets:
-    name: boot assets (pinned Talos + HeimdallOS)
+    name: boot assets (Talos + HeimdallOS)
     runs-on: ubuntu-latest
     needs: [binaries, helpers]
     timeout-minutes: 45
@@ -290,8 +290,8 @@ jobs:
           cp dl/binaries/sysbox-fs/build/amd64/sysbox-fs         bin/sysbox-fs
           cp dl/binaries/sysbox-mgr/build/amd64/sysbox-mgr       bin/sysbox-mgr
           cp dl/binaries/sysbox-runc/contrib/cmd/recvtty/recvtty bin/recvtty
-          cp dl/helpers/_helpers-out/rsync                       bin/rsync
-          cp dl/helpers/_helpers-out/fusermount3                 bin/fusermount3
+          cp dl/helpers/rsync                                   bin/rsync
+          cp dl/helpers/fusermount3                             bin/fusermount3
           ls -l bin
 
       - name: Start local registry
