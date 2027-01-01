@@ -17,6 +17,7 @@
 package seccomp
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/nestybox/sysbox-fs/domain"
 	"github.com/nestybox/sysbox-fs/fuse"
+	"github.com/nestybox/sysbox-fs/nsenter"
 	"github.com/sirupsen/logrus"
 )
 
@@ -103,14 +105,29 @@ func (u *umountSyscallInfo) process() (*sysResponse, error) {
 		info := mip.GetInfo(u.Target)
 
 		switch info.FsType {
-		case "proc":
-			// Sysbox-fs emulates all new procfs mounts inside the container by
-			// mounting the kernel's procfs and the mounting sysbox-fs on
-			// portions of procfs (e.g., proc/sys, proc/uptime, etc.)
-			logrus.Debugf("Processing procfs unmount: %v", u)
-			return u.processUmount(mip)
+		case "proc", "sysfs":
+			// A new procfs/sysfs mount from a process whose mount namespace
+			// is owned by a user namespace different from the container's is
+			// resumed with CONTINUE (see nestybox/sysbox#1062), so the kernel
+			// mounts it with the process' own privileges. The kernel makes
+			// such a mount visible as a base proc/sysfs mount (FsType proc or
+			// sysfs, Root "/"), and an unmount of it lands here. The same
+			// limitation as for mounts applies: an nsenter agent dispatched
+			// to perform the unmount can't enter the process' namespaces, so
+			// resume the unmount with CONTINUE as well.
+			if initProc := u.cntr.InitProc(); initProc != nil &&
+				mountRequestFromNestedUserNSCachedOwner(u.pid, initProc.Pid(), u.cntr.RegistrationNSOwner(), info.FsType+" unmount", containerUserNSCache) {
+				return u.tracer.createContinueResponse(u.reqId), nil
+			}
 
-		case "sysfs":
+			if info.FsType == "proc" {
+				// Sysbox-fs emulates all new procfs mounts inside the container by
+				// mounting the kernel's procfs and the mounting sysbox-fs on
+				// portions of procfs (e.g., proc/sys, proc/uptime, etc.)
+				logrus.Debugf("Processing procfs unmount: %v", u)
+				return u.processUmount(mip)
+			}
+
 			// For sysfs we do something similar to procfs.
 			logrus.Debugf("Processing sysfs unmount: %v", u)
 			return u.processUmount(mip)
@@ -440,10 +457,15 @@ func (u *umountSyscallInfo) processUmount(
 		false,
 	)
 
-	// Launch nsenter-event.
-	err := nss.SendRequestEvent(event)
+	// Launch nsenter-event; if the agent dies before reporting its pid (e.g.,
+	// it can't enter the process' namespaces; nestybox/sysbox#1072), resume
+	// the request with CONTINUE instead of failing it (see sendUmountEvent).
+	cont, err := u.sendUmountEvent(nss, event, "umount")
 	if err != nil {
 		return nil, err
+	}
+	if cont {
+		return u.tracer.createContinueResponse(u.reqId), nil
 	}
 
 	// Obtain nsenter-event response.
@@ -457,6 +479,37 @@ func (u *umountSyscallInfo) processUmount(
 	}
 
 	return u.tracer.createSuccessResponse(u.reqId), nil
+}
+
+// sendUmountEvent launches the nsenter-event for an umount request
+// dispatched on behalf of the requesting process.
+//
+// If the agent's parent process dies before reporting the first-child pid
+// (nsenter.ErrFirstChildPid) -- e.g., because the agent can't enter the
+// process' namespaces when its mount namespace is owned by a user namespace
+// nested in the container's (nestybox/sysbox#1072) -- report that the
+// request must be resumed with CONTINUE instead: the kernel then applies
+// the unmount with the process' own privileges (the behavior up to 0.7.0).
+// This mirrors sendMountEvent() for mount requests; the same TOCTOU notes
+// there apply, and it is safe for umounts: the kernel only unmounts what
+// the requesting process can unmount with its own privileges, and mounts
+// inherited read-only from a parent mount namespace stay locked.
+func (u *umountSyscallInfo) sendUmountEvent(
+	nss domain.NSenterServiceIface,
+	event domain.NSenterEventIface,
+	op string) (bool, error) {
+
+	err := nss.SendRequestEvent(event)
+	if err == nil {
+		return false, nil
+	}
+
+	if errors.Is(err, nsenter.ErrFirstChildPid) {
+		logrus.Warnf("nsenter agent for the %s of pid %d died before reporting its pid (%v); resuming with CONTINUE", op, u.pid, err)
+		return true, nil
+	}
+
+	return false, err
 }
 
 // Build instructions payload required to unmount a sysbox-fs base mount (and

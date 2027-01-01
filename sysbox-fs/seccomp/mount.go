@@ -17,6 +17,7 @@
 package seccomp
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/nestybox/sysbox-fs/domain"
 	"github.com/nestybox/sysbox-fs/fuse"
+	"github.com/nestybox/sysbox-fs/nsenter"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sys/unix"
 )
@@ -35,6 +37,10 @@ type mountSyscallInfo struct {
 }
 
 // Mount syscall processing wrapper instruction.
+// containerUserNSCache memoizes the user-ns owner of the mount namespaces
+// looked up on the mount/umount hot path (see mountNSOwnerCache in userns.go).
+var containerUserNSCache = newMountNSOwnerCache()
+
 func (m *mountSyscallInfo) process() (*sysResponse, error) {
 
 	mts := m.tracer.service.mts
@@ -81,6 +87,38 @@ func (m *mountSyscallInfo) process() (*sysResponse, error) {
 		if mip.IsSysboxfsBaseMount(m.Target) ||
 			mip.IsSysboxfsSubmount(m.Target) {
 			return m.processRemount(mip)
+		}
+
+		// A process whose mount namespace is owned by a user namespace
+		// different from the container's (typically nested: bubblewrap
+		// --unshare-user, unshare -Urm, rootless container engines, ...)
+		// can't be served by the nsenter agent that
+		// processRemountDirect() dispatches: the agent joins all the
+		// process' namespaces, and after joining the nested user namespace
+		// it lacks the privileges needed to enter the namespaces the
+		// process still shares with the container (setns fails), and
+		// setuid(0) fails if the nested user namespace doesn't map uid 0.
+		// The agent then dies before reporting its pid, and the remount
+		// fails with EINVAL (see nestybox/sysbox#1072).
+		//
+		// For those processes, resume the remount with CONTINUE instead
+		// (the behavior up to 0.7.0), so the kernel applies it with the
+		// process' own privileges. This doesn't reopen the race that
+		// processRemountDirect() was introduced to close: the kernel
+		// locks the flags of the mounts a nested mount namespace inherits
+		// from its parent (see mountRequestFromNestedUserNS).
+		//
+		// The comparison is against the user-ns owner of the container's
+		// mount namespace as captured at container registration time (the
+		// init process' current mount-ns owner otherwise, see
+		// mountRequestFromNestedUserNSCachedOwner): sysbox-fs runs in the
+		// host's namespaces, while every sys container runs in a user
+		// namespace of its own. Capturing the owner at registration keeps
+		// the reference stable even when the container init process itself
+		// unshares a nested user/mount namespace before doing its mounts.
+		if initProc := m.cntr.InitProc(); initProc != nil &&
+			mountRequestFromNestedUserNSCachedOwner(m.pid, initProc.Pid(), m.cntr.RegistrationNSOwner(), "remount", containerUserNSCache) {
+			return m.tracer.createContinueResponse(m.reqId), nil
 		}
 
 		// Perform the remount ourselves with the args already validated
@@ -148,8 +186,28 @@ func (m *mountSyscallInfo) process() (*sysResponse, error) {
 
 		switch m.FsType {
 		case "proc":
+			// Same nested-user-ns limitation as for remounts: the nsenter
+			// agent that builds the proc mount (and its submounts) can't
+			// enter the process' namespaces when its mount namespace is
+			// owned by a user namespace different from the container's.
+			// Resume the mount with CONTINUE instead, so the kernel mounts
+			// proc with the process' own privileges (the same behavior as
+			// running without sysbox-fs; see nestybox/sysbox#1062).
+			if initProc := m.cntr.InitProc(); initProc != nil &&
+				mountRequestFromNestedUserNSCachedOwner(m.pid, initProc.Pid(), m.cntr.RegistrationNSOwner(), "new procfs mount", containerUserNSCache) {
+				return m.tracer.createContinueResponse(m.reqId), nil
+			}
 			return m.processProcMount(mip)
 		case "sysfs":
+			// Same as for new procfs mounts: an nsenter agent dispatched
+			// to build the sysfs mount can't enter the process' namespaces
+			// when its mount namespace is owned by a user namespace
+			// different from the container's, so resume the mount with
+			// CONTINUE instead (see nestybox/sysbox#1062).
+			if initProc := m.cntr.InitProc(); initProc != nil &&
+				mountRequestFromNestedUserNSCachedOwner(m.pid, initProc.Pid(), m.cntr.RegistrationNSOwner(), "new sysfs mount", containerUserNSCache) {
+				return m.tracer.createContinueResponse(m.reqId), nil
+			}
 			return m.processSysMount(mip)
 		case "overlay":
 			return m.processOverlayMount(mip)
@@ -191,10 +249,15 @@ func (m *mountSyscallInfo) processProcMount(
 		false,
 	)
 
-	// Launch nsenter-event.
-	err := nss.SendRequestEvent(event)
+	// Launch nsenter-event; if the agent dies before reporting its pid (e.g.,
+	// it can't enter the process' namespaces; nestybox/sysbox#1072), resume
+	// the request with CONTINUE instead of failing it (see sendMountEvent).
+	cont, err := m.sendMountEvent(nss, event, "new procfs mount")
 	if err != nil {
 		return nil, err
+	}
+	if cont {
+		return m.tracer.createContinueResponse(m.reqId), nil
 	}
 
 	// Obtain nsenter-event response.
@@ -370,10 +433,15 @@ func (m *mountSyscallInfo) processSysMount(
 		false,
 	)
 
-	// Launch nsenter-event.
-	err := nss.SendRequestEvent(event)
+	// Launch nsenter-event; if the agent dies before reporting its pid (e.g.,
+	// it can't enter the process' namespaces; nestybox/sysbox#1072), resume
+	// the request with CONTINUE instead of failing it (see sendMountEvent).
+	cont, err := m.sendMountEvent(nss, event, "new sysfs mount")
 	if err != nil {
 		return nil, err
+	}
+	if cont {
+		return m.tracer.createContinueResponse(m.reqId), nil
 	}
 
 	// Obtain nsenter-event response.
@@ -920,10 +988,15 @@ func (m *mountSyscallInfo) processRemountDirect() (*sysResponse, error) {
 		false,
 	)
 
-	// Launch nsenter-event.
-	err := nss.SendRequestEvent(event)
+	// Launch nsenter-event; if the agent dies before reporting its pid (e.g.,
+	// it can't enter the process' namespaces; nestybox/sysbox#1072), resume
+	// the request with CONTINUE instead of failing it (see sendMountEvent).
+	cont, err := m.sendMountEvent(nss, event, "remount")
 	if err != nil {
 		return nil, err
+	}
+	if cont {
+		return m.tracer.createContinueResponse(m.reqId), nil
 	}
 
 	// Obtain nsenter-event response.
@@ -936,6 +1009,41 @@ func (m *mountSyscallInfo) processRemountDirect() (*sysResponse, error) {
 	}
 
 	return m.tracer.createSuccessResponse(m.reqId), nil
+}
+
+// sendMountEvent launches the nsenter-event for a mount request dispatched on
+// behalf of the requesting process.
+//
+// If the agent's parent process dies before reporting the first-child pid
+// (nsenter.ErrFirstChildPid) -- e.g., because the agent can't enter the
+// process' namespaces when its mount namespace is owned by a user namespace
+// nested in the container's (nestybox/sysbox#1072) -- report that the request
+// must be resumed with CONTINUE instead: the kernel then applies it with the
+// process' own privileges (the behavior up to 0.7.0).
+//
+// CONTINUE lets the kernel re-read the syscall's args from the tracee's
+// memory: the TOCTOU race that processRemountDirect() was introduced to
+// close. It is accepted for this fallback, which only triggers where
+// dispatching the agent would fail the request outright anyway (the agent
+// died), and it is safe for remounts because the kernel locks the flags of
+// the mounts a nested mount namespace inherits from its parent
+// (see mountRequestFromNestedUserNS).
+func (m *mountSyscallInfo) sendMountEvent(
+	nss domain.NSenterServiceIface,
+	event domain.NSenterEventIface,
+	op string) (bool, error) {
+
+	err := nss.SendRequestEvent(event)
+	if err == nil {
+		return false, nil
+	}
+
+	if errors.Is(err, nsenter.ErrFirstChildPid) {
+		logrus.Warnf("nsenter agent for the %s of pid %d died before reporting its pid (%v); resuming with CONTINUE", op, m.pid, err)
+		return true, nil
+	}
+
+	return false, err
 }
 
 func (m *mountSyscallInfo) processRemount(

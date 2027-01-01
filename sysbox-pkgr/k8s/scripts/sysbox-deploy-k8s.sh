@@ -49,8 +49,11 @@ host_etc="/mnt/host/etc"
 host_os_release="/mnt/host/os-release"
 host_crio_conf_file="${host_etc}/crio/crio.conf"
 host_crio_conf_file_backup="${host_crio_conf_file}.orig"
-host_containerd_conf_file="${host_etc}/containerd/config.toml"
-host_containerd_conf_file_backup="${host_containerd_conf_file}.orig"
+# The host's containerd config file. Resolved at runtime by
+# set_host_containerd_conf_file(), since the location differs on RKE2
+# (issue #1000).
+host_containerd_conf_file=""
+host_containerd_conf_file_backup=""
 host_run="/mnt/host/run"
 host_var_lib="/mnt/host/var/lib"
 host_var_lib_sysbox_deploy_k8s="${host_var_lib}/sysbox-deploy-k8s"
@@ -95,6 +98,10 @@ do_sysbox_update="false"
 do_crio_install="false"  # only set to true if containerd does not support user-namespaces with alternative runtimes.
 do_kubelet_use_crio="false"
 sysbox_install_in_progress="false"
+# Set to true once containerd has been configured for the sysbox-runc
+# runtime, so that the install flow can verify the runtime handler shows
+# up at the kubelet before untainting the node (issue #1068).
+sysbox_containerd_runtime="false"
 
 #
 # CRI-O Installation Functions
@@ -671,64 +678,545 @@ function unconfig_crio_for_sysbox() {
 # Containerd Configuration Functions
 #
 
+function set_host_containerd_conf_file() {
+	if [ -n "${host_containerd_conf_file}" ]; then
+		return 0
+	fi
+
+	# The containerd config file location differs across distributions:
+	#
+	#  - RKE2: /var/lib/rancher/rke2/agent/etc/containerd (issue #1000).
+	#  - k3s: /var/lib/rancher/k3s/agent/etc/containerd (k3s bundles
+	#    containerd 2.x, so the version 3 config path applies; note k3s
+	#    regenerates config.toml from config.toml.tmpl on startup).
+	#  - everything else (e.g., kubeadm): /etc/containerd.
+	if [ -f "${host_var_lib}/rancher/rke2/agent/etc/containerd/config.toml" ]; then
+		host_containerd_conf_file="${host_var_lib}/rancher/rke2/agent/etc/containerd/config.toml"
+	elif [ -f "${host_var_lib}/rancher/k3s/agent/etc/containerd/config.toml" ]; then
+		host_containerd_conf_file="${host_var_lib}/rancher/k3s/agent/etc/containerd/config.toml"
+	else
+		host_containerd_conf_file="${host_etc}/containerd/config.toml"
+	fi
+	host_containerd_conf_file_backup="${host_containerd_conf_file}.orig"
+}
+
+function get_containerd_config_version() {
+	# The containerd config version (the top-level 'version' key). Configs
+	# without an explicit version behave as version 2. Anchor the match at
+	# the top level: a 'version' key nested inside a table (e.g., a plugin's
+	# own config) must not be mistaken for the config version.
+	local version
+	version=$(sed -nE 's/^version[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' \
+		"${host_containerd_conf_file}" | head -1)
+	echo "${version:-2}"
+}
+
+# Echo the path of the containerd config template that the RKE2/k3s service
+# actually applies when it regenerates the config on restart, based on the
+# config file and the templates present next to it.
+#
+# k3s (and RKE2 1.33+ on containerd 2.x) ships two template schemes:
+#
+#   - config.toml.tmpl:    the legacy template; when it is the only template
+#                          present, the service renders a version 2 config
+#                          from it (and writes a "Use config.toml.tmpl
+#                          instead" header into the generated config).
+#   - config-v3.toml.tmpl: the version 3 template (containerd 2.x); when it
+#                          is present, the service renders a version 3 config
+#                          from it.
+#
+# Verified on k3s v1.37.4: when both templates are present the service
+# applies config-v3.toml.tmpl and ignores config.toml.tmpl (regardless of
+# file creation order), and the generated config carries a "Use
+# config-v3.toml.tmpl instead" header. So config-v3.toml.tmpl takes
+# precedence when both are present.
+#
+# Operator rule (k3s v1.37 / RKE2 1.33+ with a version 3 config): create
+# config-v3.toml.tmpl (e.g., containing '{{ template "base" . }}') so the
+# sysbox-runc registration survives restarts; creating config.toml.tmpl
+# instead switches the service to a version 2 config. When both templates
+# exist the service applies config-v3.toml.tmpl.
+#
+# The returned path may not exist (the caller then warns about ephemeral
+# registration); it is never created here, since creating config.toml.tmpl on
+# a version 3 host would make the service downgrade the config to version 2.
+function get_containerd_conf_template() {
+	local dir
+	dir=$(dirname "${host_containerd_conf_file}")
+	local v2_tmpl="${dir}/config.toml.tmpl"
+	local v3_tmpl="${dir}/config-v3.toml.tmpl"
+
+	# Check the header k3s writes into the generated config first: it names
+	# the template the service applied. A version 3 config (or a config whose
+	# header points at config-v3.toml.tmpl) always uses config-v3.toml.tmpl,
+	# even when config.toml.tmpl is also present.
+	if grep -q "Use config-v3.toml.tmpl instead" "${host_containerd_conf_file}" 2>/dev/null; then
+		echo "${v3_tmpl}"
+		return
+	fi
+
+	# config-v3.toml.tmpl present: the service applies it. When
+	# config.toml.tmpl is also present it is ignored (verified on k3s
+	# v1.37.4, regardless of file creation order) -- including while the
+	# current config is still a version 2 config generated from
+	# config.toml.tmpl before config-v3.toml.tmpl appeared.
+	if [ -f "${v3_tmpl}" ]; then
+		echo "${v3_tmpl}"
+		return
+	fi
+
+	# Only config.toml.tmpl present: the service renders a version 2 config
+	# from it.
+	if [ -f "${v2_tmpl}" ]; then
+		echo "${v2_tmpl}"
+		return
+	fi
+
+	# No templates: a version 3 config (or a config whose header mentions
+	# config-v3.toml.tmpl) uses the version 3 template path; default to the
+	# legacy template path.
+	local version
+	version=$(get_containerd_config_version)
+	if [ "${version}" == "3" ] ||
+		grep -q "config-v3.toml.tmpl" "${host_containerd_conf_file}" 2>/dev/null; then
+		echo "${v3_tmpl}"
+		return
+	fi
+
+	echo "${v2_tmpl}"
+}
+
+function drop_empty_containerd_tables() {
+	# dasel's delete leaves the (now empty) table headers behind; drop empty
+	# table headers under the given key chain (e.g., the version 2 CRI
+	# section), repeatedly so that parent tables that become empty are also
+	# dropped.
+	local pattern="$1"
+	local tmp="${host_containerd_conf_file}.tmp"
+
+	awk -v pattern="$pattern" '
+	{ line[NR] = $0; kept[NR] = 1 }
+	END {
+		for (iter = 0; iter < 10; iter++) {
+			changed = 0
+			for (i = 1; i <= NR; i++) {
+				if (!kept[i]) continue
+				if (line[i] ~ /^[[:space:]]*\[.*\][[:space:]]*$/ && index(line[i], pattern)) {
+					empty = 1
+					for (j = i + 1; j <= NR; j++) {
+						if (!kept[j]) continue
+						if (line[j] ~ /^[[:space:]]*\[.*\][[:space:]]*$/) break
+						if (line[j] !~ /^[[:space:]]*$/) { empty = 0; break }
+					}
+					if (empty) { kept[i] = 0; changed = 1 }
+				}
+			}
+			if (!changed) break
+		}
+		for (i = 1; i <= NR; i++) if (kept[i]) print line[i]
+	}' "${host_containerd_conf_file}" >"$tmp" && mv "$tmp" "${host_containerd_conf_file}"
+}
+
+function remove_containerd_sysbox_runc_v2_section() {
+	# Remove a sysbox-runc entry left in the version 2 section of a
+	# version 3 config, along with the (now empty) tables around it
+	# (issue #1068).
+	if grep -Eq '^[[:space:]]*\[.*io\.containerd\.grpc\.v1\.cri.*runtimes\.sysbox-runc' "${host_containerd_conf_file}"; then
+		dasel delete -f "${host_containerd_conf_file}" -p toml \
+			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc" || true
+		drop_empty_containerd_tables "io.containerd.grpc.v1.cri"
+		echo "Removed stale sysbox-runc entry from the version 2 section ..."
+	fi
+}
+
+# sysbox-runc binary path, adjusted for distributions with a read-only /usr
+# (Flatcar).
+function get_sysbox_runc_path() {
+	local path="/usr/bin/sysbox-runc"
+	if host_flatcar_distro; then
+		path="/opt/bin/sysbox-runc"
+	fi
+	echo "${path}"
+}
+
+# Echo the SystemdCgroup option ("true"/"false") of the default CRI runtime
+# in the containerd config, for the given (dasel-escaped) CRI plugin prefix
+# up to and including the ".containerd" table. The default runtime is 'runc'
+# unless configured otherwise, and its SystemdCgroup option defaults to
+# false, like containerd does (issue #1068).
+function get_default_runtime_systemd_cgroup() {
+	local cri_prefix="$1"
+
+	local default_runtime_name
+	default_runtime_name=$(dasel -n get string -f "${host_containerd_conf_file}" -p toml \
+		-s "${cri_prefix}.default_runtime_name" 2>/dev/null || true)
+	if [ -z "${default_runtime_name}" ] || [ "${default_runtime_name}" == "null" ]; then
+		default_runtime_name="runc"
+	fi
+
+	local systemd_cgroup
+	systemd_cgroup=$(dasel -n get bool -f "${host_containerd_conf_file}" -p toml \
+		-s "${cri_prefix}.runtimes.${default_runtime_name}.options.SystemdCgroup" 2>/dev/null || true)
+	if [ "${systemd_cgroup}" != "true" ]; then
+		systemd_cgroup="false"
+	fi
+
+	echo "${systemd_cgroup}"
+}
+
+# On RKE2/k3s the containerd config file is regenerated from a template in
+# the same directory on every start of the rke2-agent/k3s/k3s-agent service
+# (issue #1000): a config.toml-only edit is ephemeral and doesn't survive a
+# restart. Append the sysbox-runc runtime section to the template the service
+# actually applies (see get_containerd_conf_template), so the generated config
+# carries it too.
+#
+# The template is a Go template; appending a standalone TOML table at the end
+# of the file is safe as long as the template doesn't end inside an unclosed
+# template action (rare), and a backup of the original template is kept
+# (<template>.sysbox-bak, so the backup is named per template). A marked block
+# is appended (see the marker comment), so cleanup can remove exactly what was
+# added.
+#
+# The section appended matches the config version the template generates:
+# config-v3.toml.tmpl yields a version 3 config (version 3 CRI section),
+# config.toml.tmpl yields a version 2 config (version 2 CRI section).
+#
+# This is a no-op on hosts whose config file is not template-managed (e.g.,
+# kubeadm/containerd with /etc/containerd). Return status: 0 if the template
+# carries the sysbox-runc section (already, or appended now), 1 if it is an
+# RKE2/k3s host but the applicable template is missing or couldn't be patched.
+# The template is never created here: on a version 3 k3s host, creating
+# config.toml.tmpl would make the service downgrade the config to version 2.
+function patch_containerd_conf_template() {
+	# Only relevant where the config file is template-managed.
+	case "${host_containerd_conf_file}" in
+	*/rancher/rke2/*|*/rancher/k3s/*)
+		;;
+	*)
+		return 0
+		;;
+	esac
+
+	local tmpl
+	tmpl=$(get_containerd_conf_template)
+
+	if [ ! -f "${tmpl}" ]; then
+		echo "WARNING: ${tmpl} not found; on RKE2/k3s the runtime registration in ${host_containerd_conf_file} is ephemeral and will be lost when the service regenerates it" >&2
+		echo "WARNING: to make the registration survive restarts, create the applicable template (${tmpl##*/}) next to the config file and re-run; sysbox-deploy-k8s does not create it (creating config.toml.tmpl on a version 3 host downgrades the config to version 2)" >&2
+		return 1
+	fi
+
+	if grep -q "sysbox-runc" "${tmpl}"; then
+		echo "sysbox-runc runtime already present in ${tmpl}"
+		return 0
+	fi
+
+	# Append the section matching the config version this template generates:
+	# config-v3.toml.tmpl -> version 3, config.toml.tmpl -> version 2.
+	local config_version
+	case "${tmpl}" in
+	*config-v3.toml.tmpl)
+		config_version="3"
+		;;
+	*)
+		config_version="2"
+		;;
+	esac
+
+	local toml_prefix
+	local cri_prefix
+	if [ "${config_version}" == "3" ]; then
+		toml_prefix='plugins."io.containerd.cri.v1.runtime".containerd'
+		cri_prefix="plugins.io\.containerd\.cri\.v1\.runtime"
+	else
+		toml_prefix='plugins."io.containerd.grpc.v1.cri".containerd'
+		cri_prefix="plugins.io\.containerd\.grpc\.v1\.cri"
+	fi
+
+	local sysbox_runc_path
+	sysbox_runc_path=$(get_sysbox_runc_path)
+
+	local systemd_cgroup
+	systemd_cgroup=$(get_default_runtime_systemd_cgroup "${cri_prefix}.containerd")
+
+	# Keep a backup of the original template before appending.
+	if [ ! -f "${tmpl}.sysbox-bak" ]; then
+		cp "${tmpl}" "${tmpl}.sysbox-bak"
+	fi
+
+	{
+		echo ""
+		echo "# MARKER: sysbox-runc runtime section appended by sysbox-deploy-k8s (issue #1000); sysbox cleanup removes this block."
+		echo "[${toml_prefix}.runtimes.sysbox-runc]"
+		echo "  runtime_type = \"io.containerd.runc.v2\""
+		echo ""
+		echo "  [${toml_prefix}.runtimes.sysbox-runc.options]"
+		echo "    BinaryName = \"${sysbox_runc_path}\""
+		echo "    SystemdCgroup = ${systemd_cgroup}"
+	} >>"${tmpl}"
+
+	echo "Appended sysbox-runc runtime section to ${tmpl} ..."
+	return 0
+}
+
+# Remove the sysbox-runc block appended to an RKE2/k3s containerd config
+# template by patch_containerd_conf_template() (marked block: marker comment
+# through end of file), so the runtime doesn't come back when the service
+# regenerates the config on cleanup. Both template schemes are checked
+# (config.toml.tmpl and config-v3.toml.tmpl), so a block appended to either is
+# removed even if the applicable template changed since. Returns 0 if a marked
+# block was removed, 1 otherwise (no template, or no block appended by sysbox
+# -- e.g., a user-maintained section is left alone).
+function remove_containerd_sysbox_runc_tmpl_section() {
+	local marker="MARKER: sysbox-runc runtime section appended by sysbox-deploy-k8s"
+	local dir
+	dir=$(dirname "${host_containerd_conf_file}")
+
+	local removed="false"
+	local tmpl
+	for tmpl in "${dir}/config.toml.tmpl" "${dir}/config-v3.toml.tmpl"; do
+		if [ ! -f "${tmpl}" ] || ! grep -q "${marker}" "${tmpl}"; then
+			continue
+		fi
+
+		# Note: content a user may have appended after the marked block would
+		# be removed as well (the block is expected to run to the end of the
+		# file).
+		local marker_line
+		marker_line=$(grep -n "${marker}" "${tmpl}" | head -1 | cut -d: -f1)
+		if head -n "$((marker_line - 1))" "${tmpl}" >"${tmpl}.tmp"; then
+			mv "${tmpl}.tmp" "${tmpl}"
+			echo "Removed sysbox-runc runtime section from ${tmpl} ..."
+			removed="true"
+		else
+			rm -f "${tmpl}.tmp"
+			echo "WARNING: failed to remove the sysbox-runc section from ${tmpl}" >&2
+		fi
+	done
+
+	if [ "${removed}" == "true" ]; then
+		return 0
+	fi
+	return 1
+}
+
+# Echo the name of the k3s/rke2 service that manages containerd on this node
+# (for user-facing messages), or a generic hint if none is detected active.
+function get_k8s_service_name() {
+	local svc
+	for svc in k3s-agent k3s rke2-agent rke2; do
+		if systemctl is-active --quiet "${svc}"; then
+			echo "${svc}"
+			return
+		fi
+	done
+	echo "k3s/rke2-agent"
+}
+
+# Configure containerd for the sysbox-runc runtime.
+#
+# Return status:
+#   0: sysbox-runc is configured in the config file and containerd was
+#      restarted, so the runtime handler should show up at the kubelet.
+#   1: the containerd config file was not found; nothing was configured.
+#   3: the config file was updated, but containerd could not be restarted for
+#      a reason other than RKE2/k3s service management. The runtime will only
+#      be registered when containerd restarts: callers must not wait for the
+#      runtime handler in this case.
+#   4: the config file was updated on an RKE2/k3s node, where containerd is
+#      managed by the k3s/rke2(-agent) service (there is no containerd.service).
+#      The runtime is registered only after that service is restarted;
+#      sysbox-deploy-k8s doesn't restart it (that would take down this
+#      daemonset), so callers must not wait for the runtime handler and should
+#      tell the operator to restart the service.
 function config_containerd_for_sysbox() {
 	echo "Adding Sysbox to containerd config ..."
+
+	set_host_containerd_conf_file
+
+	if [ ! -f "${host_containerd_conf_file}" ]; then
+		echo "WARNING: containerd config file ${host_containerd_conf_file} not found; cannot configure sysbox-runc" >&2
+		return 1
+	fi
 
 	# Backup the original containerd config if not already backed up
 	if [ ! -f "${host_containerd_conf_file_backup}" ]; then
 		cp "${host_containerd_conf_file}" "${host_containerd_conf_file_backup}"
 	fi
 
-	# Determine the correct sysbox-runc path
-	local sysbox_runc_path="/usr/bin/sysbox-runc"
-	if host_flatcar_distro; then
-		sysbox_runc_path="/opt/bin/sysbox-runc"
+	# Determine the config version: containerd 2.x defaults to config
+	# version 3, which moved the CRI runtimes to a different config section
+	# (issue #1068).
+	local config_version
+	config_version=$(get_containerd_config_version)
+
+	# The CRI plugin config section containerd reads for this version.
+	local cri_prefix
+	if [ "${config_version}" == "3" ]; then
+		cri_prefix="plugins.io\.containerd\.cri\.v1\.runtime"
+	else
+		cri_prefix="plugins.io\.containerd\.grpc\.v1\.cri"
 	fi
 
-	# Check if sysbox-runc runtime section already exists
-	if grep -q "runtimes.sysbox-runc" "${host_containerd_conf_file}"; then
+	# Determine the correct sysbox-runc path
+	local sysbox_runc_path
+	sysbox_runc_path=$(get_sysbox_runc_path)
+
+	# Check whether the runtime is configured in the section containerd
+	# actually reads. A stale entry in the other section doesn't count, so
+	# nodes set up by earlier installer versions get repaired (issue #1068).
+	local runtime_type
+	runtime_type=$(dasel -n get string -f "${host_containerd_conf_file}" -p toml \
+		-s "${cri_prefix}.containerd.runtimes.sysbox-runc.runtime_type" 2>/dev/null || true)
+
+	if [ -n "${runtime_type}" ] && [ "${runtime_type}" != "null" ]; then
 		echo "sysbox-runc runtime already configured in containerd config"
 	else
 		echo "Configuring sysbox-runc runtime in containerd config ..."
 
+		# Copy SystemdCgroup from the default runtime so that sysbox-runc
+		# uses the same cgroup driver as the kubelet (issue #1068).
+		local systemd_cgroup
+		systemd_cgroup=$(get_default_runtime_systemd_cgroup "${cri_prefix}.containerd")
+
 		# Set the runtime_type
 		dasel put string -f "${host_containerd_conf_file}" -p toml \
-			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc.runtime_type" \
+			-s "${cri_prefix}.containerd.runtimes.sysbox-runc.runtime_type" \
 			-v "io.containerd.runc.v2"
 
 		# Set BinaryName option
 		dasel put string -f "${host_containerd_conf_file}" -p toml \
-			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc.options.BinaryName" \
+			-s "${cri_prefix}.containerd.runtimes.sysbox-runc.options.BinaryName" \
 			-v "${sysbox_runc_path}"
 
 		# Set SystemdCgroup option
 		dasel put bool -f "${host_containerd_conf_file}" -p toml \
-			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc.options.SystemdCgroup" \
-			-v true
+			-s "${cri_prefix}.containerd.runtimes.sysbox-runc.options.SystemdCgroup" \
+			-v "${systemd_cgroup}"
 	fi
 
+	# On a version 3 config, drop a stale sysbox-runc entry left in the
+	# version 2 section by an earlier installer version (issue #1068).
+	if [ "${config_version}" == "3" ]; then
+		remove_containerd_sysbox_runc_v2_section
+	fi
+
+	# On RKE2/k3s the config file is regenerated from config.toml.tmpl on
+	# every service start (issue #1000): make the registration survive the
+	# restart by appending it to the template as well. The config.toml edit
+	# above stays -- it's what containerd reads until the next regeneration.
+	patch_containerd_conf_template || true
+
 	echo "Restarting containerd to apply changes ..."
-	systemctl restart containerd
+	if ! systemctl restart containerd; then
+		# On RKE2/k3s there is no containerd.service: containerd runs under
+		# the k3s/rke2(-agent) service. Restarting that service from here
+		# would take down this daemonset (and the node's runtime) mid-install,
+		# so don't: report the config as written-but-not-applied and leave the
+		# restart to the operator (status 4). Callers must not wait for a
+		# runtime handler that can't show up until then.
+		case "${host_containerd_conf_file}" in
+		*/rancher/rke2/*|*/rancher/k3s/*)
+			local svc
+			svc=$(get_k8s_service_name)
+			echo "WARNING: failed to restart containerd; on RKE2/k3s containerd is managed by the k3s/rke2 service" >&2
+			echo "WARNING: restart the ${svc} service (or the node) to register the sysbox-runc runtime; sysbox-deploy-k8s does not restart it automatically to avoid taking down this daemonset" >&2
+			return 4
+			;;
+		esac
+		echo "WARNING: failed to restart containerd; the config change takes effect on the next containerd restart" >&2
+		return 3
+	fi
+
+	return 0
 }
 
 function unconfig_containerd_for_sysbox() {
 	echo "Removing Sysbox from containerd config ..."
 
-	if [ -f "${host_containerd_conf_file}" ]; then
-		# Check if sysbox-runc runtime configuration exists
-		if grep -q "runtimes.sysbox-runc" "${host_containerd_conf_file}"; then
-			echo "Removing sysbox-runc runtime configuration ..."
+	set_host_containerd_conf_file
 
-			# Delete the entire sysbox-runc runtime section using dasel
-			dasel delete -f "${host_containerd_conf_file}" -p toml \
-				-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc"
-
-			echo "Restarting containerd to apply changes ..."
-			systemctl restart containerd
-		else
-			echo "sysbox-runc runtime not found in containerd config"
-		fi
+	if [ ! -f "${host_containerd_conf_file}" ]; then
+		echo "sysbox-runc runtime not found in containerd config"
+		return 0
 	fi
+
+	local removed="false"
+
+	# The runtime can be in either the version 2 or the version 3 section
+	# (issue #1068); remove it from whichever it's in.
+	if grep -Eq '^[[:space:]]*\[.*io\.containerd\.grpc\.v1\.cri.*runtimes\.sysbox-runc' "${host_containerd_conf_file}"; then
+		echo "Removing sysbox-runc runtime configuration from the version 2 section ..."
+		dasel delete -f "${host_containerd_conf_file}" -p toml \
+			-s "plugins.io\.containerd\.grpc\.v1\.cri.containerd.runtimes.sysbox-runc"
+		drop_empty_containerd_tables "io.containerd.grpc.v1.cri"
+		removed="true"
+	fi
+
+	if grep -Eq '^[[:space:]]*\[.*io\.containerd\.cri\.v1\.runtime.*runtimes\.sysbox-runc' "${host_containerd_conf_file}"; then
+		echo "Removing sysbox-runc runtime configuration from the version 3 section ..."
+		dasel delete -f "${host_containerd_conf_file}" -p toml \
+			-s "plugins.io\.containerd\.cri\.v1\.runtime.containerd.runtimes.sysbox-runc"
+		drop_empty_containerd_tables "io.containerd.cri.v1.runtime"
+		removed="true"
+	fi
+
+	# On RKE2/k3s also remove the template block appended at configure time,
+	# so the runtime doesn't come back when the service regenerates the
+	# config (issue #1000).
+	if remove_containerd_sysbox_runc_tmpl_section; then
+		removed="true"
+	fi
+
+	if [ "${removed}" == "true" ]; then
+		echo "Restarting containerd to apply changes ..."
+		if ! systemctl restart containerd; then
+			echo "WARNING: failed to restart containerd; the config change takes effect on the next containerd restart" >&2
+		fi
+	else
+		echo "sysbox-runc runtime not found in containerd config"
+	fi
+}
+
+function wait_for_sysbox_runtime_handler() {
+	# Wait until the kubelet reports the sysbox-runc runtime handler, so
+	# that the node isn't untainted before sysbox pods can actually be
+	# scheduled with the runtime (issue #1068).
+	local timeout=${SYSBOX_RUNTIME_HANDLER_TIMEOUT:-180}
+	local interval=5
+	local elapsed=0
+	local last_err=""
+
+	while true; do
+		local handlers
+		local rc=0
+		handlers=$(kubectl get node "$NODE_NAME" -o jsonpath='{.status.runtimeHandlers[*].name}' 2>&1) || rc=$?
+
+		if [ "${rc}" -ne 0 ]; then
+			# Distinguish a kubectl failure (e.g., missing RBAC or an
+			# unreachable API server) from an empty answer: keep waiting,
+			# but surface the error so the logs carry diagnostics instead
+			# of dying with a bare timeout.
+			last_err="${handlers}"
+			echo "WARNING: kubectl get node failed (rc=${rc}): ${handlers}" >&2
+		elif echo "$handlers" | tr ' ' '\n' | grep -qx "sysbox-runc"; then
+			echo "Kubelet reports the sysbox-runc runtime handler."
+			return 0
+		fi
+
+		if [ "${elapsed}" -ge "${timeout}" ]; then
+			if [ -n "${last_err}" ]; then
+				echo "ERROR: timed out waiting for the kubelet to report the sysbox-runc runtime handler; last kubectl error: ${last_err}" >&2
+			else
+				echo "ERROR: timed out waiting for the kubelet to report the sysbox-runc runtime handler" >&2
+			fi
+			return 1
+		fi
+
+		sleep "${interval}"
+		elapsed=$((elapsed + interval))
+	done
 }
 
 #
@@ -858,7 +1346,9 @@ function is_supported_k8s_version() {
 	if [[ "$ver" == "v1.32" ]] ||
 		[[ "$ver" == "v1.33" ]] ||
 		[[ "$ver" == "v1.34" ]] ||
-		[[ "$ver" == "v1.35" ]] ; then
+		[[ "$ver" == "v1.35" ]] ||
+		[[ "$ver" == "v1.36" ]] ||
+		[[ "$ver" == "v1.37" ]] ; then
 		return
 	fi
 
@@ -1351,7 +1841,33 @@ function main() {
 			fi
 			# Configure containerd for sysbox-runc when using containerd 2.0 with userns support
 			if is_containerd_with_userns; then
-				config_containerd_for_sysbox
+				local config_rc=0
+				config_containerd_for_sysbox || config_rc=$?
+				case "${config_rc}" in
+				0)
+					sysbox_containerd_runtime="true"
+					;;
+				1)
+					echo "WARNING: failed to configure containerd for sysbox-runc" >&2
+					;;
+				4)
+					# RKE2/k3s node: containerd is managed by the
+					# k3s/rke2(-agent) service. The config is written but the
+					# runtime is registered only after that service restarts;
+					# don't restart it here (it would take down this
+					# daemonset) and don't wait for a runtime handler that
+					# can't show up yet. Proceed to untaint as usual.
+					echo "WARNING: sysbox-runc runtime will be registered when the k3s/rke2 service is restarted" >&2
+					echo "WARNING: restart the $(get_k8s_service_name) service (or the node) to register the sysbox-runc runtime" >&2
+					;;
+				*)
+					# The config was updated but containerd could not be
+					# restarted: don't wait for a runtime handler that can't
+					# show up until containerd restarts; warn and proceed to
+					# untaint as usual.
+					echo "WARNING: sysbox-runc runtime will be registered when containerd restarts" >&2
+					;;
+				esac
 			fi
 			echo "yes" >${host_var_lib_sysbox_deploy_k8s}/sysbox_installed
 			echo "$os_kernel_release" >${host_var_lib_sysbox_deploy_k8s}/os_kernel_release
@@ -1390,6 +1906,14 @@ function main() {
 			[[ "$do_sysbox_update" == "true" ]] ||
 			[[ "$sysbox_install_in_progress" == "true" ]]; then
 			delete_sysbox_pods
+		fi
+
+		# Make sure the kubelet picked up the sysbox-runc runtime handler
+		# before untainting the node, so that sysbox pods aren't scheduled
+		# on a node where the runtime was never registered (issue #1068).
+		if [[ "${sysbox_containerd_runtime}" == "true" ]] &&
+			[[ "$do_sysbox_install" == "true" || "$do_sysbox_update" == "true" ]]; then
+			wait_for_sysbox_runtime_handler || die "the kubelet did not report the sysbox-runc runtime handler in time"
 		fi
 
 		add_label_to_node "sysbox-runtime=running"
@@ -1483,4 +2007,9 @@ function main() {
 	sleep infinity
 }
 
-main "$@"
+# Only run main when the script is executed directly, not when it is sourced
+# (e.g., by the unit test harness, which sources it to exercise the functions
+# above).
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	main "$@"
+fi

@@ -1,15 +1,21 @@
 #
 # Sysbox release automation.
 #
-# Triggered by pushing a v* tag (e.g. v0.7.3). Builds the static binaries,
+# Triggered by pushing a v* tag (e.g. v0.7.5). Builds the static binaries,
 # the sysbox-ce deb package (via the existing sysbox-pkgr/deb machinery,
-# jammy baseline) and the Alpine apk package (sysbox-pkgr/alpine), then
-# publishes everything as a GitHub Release with sha256 checksums and the
-# CHANGELOG entry as notes.
+# jammy baseline), the Alpine apk package (sysbox-pkgr/alpine) and the Flatcar
+# systemd system extension image (sysbox-<version>-sysext.raw), then publishes
+# everything in one GitHub Release with sha256 checksums and the CHANGELOG
+# entry as notes.
 #
 # The apk job rebuilds the APKBUILD checksums in-run: the committed
 # checksums point at the maintainer-built binaries, and CI binaries never
 # match them byte-for-byte (builtAt/commitId are stamped via ldflags).
+#
+# The deb job packages the exact binaries the 'binaries' job built (via
+# SYSBOX_PREBUILT_DIR), so the binaries inside the deb are byte-identical
+# to the sysbox-runc/sysbox-fs/sysbox-mgr release assets; the workflow
+# verifies this with cmp before uploading.
 #
 # NOTE: nothing here pushes anywhere except creating the GitHub Release;
 # the workflow runs only when a maintainer pushes a v* tag.
@@ -112,6 +118,7 @@ jobs:
   deb:
     name: sysbox-ce deb (jammy baseline)
     runs-on: ubuntu-latest
+    needs: binaries
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -119,6 +126,26 @@ jobs:
           # The deb build stamps commitId from git metadata; a full checkout
           # keeps that working (and the changelog generator reads git tags).
           fetch-depth: 0
+
+      - name: Download the release binaries
+        # The deb must carry byte-identical binaries to the release assets,
+        # so package the ones the 'binaries' job built instead of rebuilding
+        # them inside the jammy container: a second build can never match
+        # byte-for-byte (builtAt/builtBy/commitId are stamped per environment
+        # via ldflags, and the source copy has no .git for commitId).
+        uses: actions/download-artifact@v4
+        with:
+          name: sysbox-binaries
+          path: prebuilt
+
+      - name: Stage the prebuilt binaries
+        run: |
+          set -eu
+          mkdir -p prebuilt-flat
+          mv prebuilt/sysbox-runc/build/amd64/sysbox-runc prebuilt-flat/sysbox-runc
+          mv prebuilt/sysbox-fs/build/amd64/sysbox-fs     prebuilt-flat/sysbox-fs
+          mv prebuilt/sysbox-mgr/build/amd64/sysbox-mgr  prebuilt-flat/sysbox-mgr
+          chmod 0755 prebuilt-flat/*
 
       - name: Set up packaging layout
         # sysbox-pkgr/deb (EDITION=ce) builds from a clean copy of the source
@@ -146,18 +173,38 @@ jobs:
           HEADERS_BASE: linux-headers-ci-base
           # DOCKER_RUN_RELEASE mounts $(HOME)/.gitconfig; create a minimal one.
           GIT_CONFIG_GLOBAL: /dev/null
+          # Package these binaries into the deb instead of rebuilding them.
+          SYSBOX_PREBUILT_DIR: ${{ github.workspace }}/prebuilt-flat
         run: |
           set -eu
           mkdir -p "${HOME}/.local" build/amd64/ubuntu-jammy
-          # Minimal gitconfig so the bind-mount above has a real file.
-          [[ -f "${HOME}/.gitconfig" ]] || \
-            printf '[user]\n\tname = GitHub Actions\n\temail = actions@github.com\n' \
-              > "${HOME}/.gitconfig"
+          # Gitconfig so the bind-mount above has a real file; the changelog
+          # generator falls back to this identity when the source copy carries
+          # no git metadata for the release tag. Write it directly instead of
+          # via `git config --global`: that would follow GIT_CONFIG_GLOBAL
+          # (set to /dev/null above, a write target git rejects), and a
+          # pre-existing ~/.gitconfig could carry a foreign identity anyway.
+          rm -f "${HOME}/.gitconfig"
+          printf '[user]\n\tname = binmbox-ops\n\temail = 278851190+binmbox-ops@users.noreply.github.com\n' \
+            > "${HOME}/.gitconfig"
           # Build the release-baseline image and run it (jammy + golang:1.22,
-          # inner dockerd, dpkg-buildpackage via sysbox-ce/rules; the jammy
-          # image installs protoc and builds sysbox-ipc itself).
+          # inner dockerd, dpkg-buildpackage via sysbox-ce/rules; with
+          # SYSBOX_PREBUILT_DIR set the container only packages the binaries,
+          # it does not compile them).
           GOPATH="${HOME}/go" make generic
           ls -l build/amd64/ubuntu-jammy/
+
+      - name: Verify the deb carries the release binaries
+        run: |
+          set -eu
+          deb=$(ls sysbox-pkgr/deb/build/amd64/ubuntu-jammy/sysbox-ce*.deb | head -n1)
+          [ -f "${deb}" ] || exit 1
+          mkdir deb-contents
+          dpkg-deb -x "${deb}" deb-contents
+          for bin in sysbox-runc sysbox-fs sysbox-mgr; do
+              cmp "deb-contents/usr/bin/${bin}" "prebuilt-flat/${bin}"
+          done
+          echo "deb binaries are byte-identical to the release binaries"
 
       - name: Upload deb
         uses: actions/upload-artifact@v4
@@ -218,10 +265,59 @@ jobs:
           path: apk-out/*.apk
           if-no-files-found: error
 
+  sysext:
+    name: Flatcar sysext
+    runs-on: ubuntu-latest
+    needs: binaries
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: sysbox-binaries
+          path: binaries
+
+      - name: Flatten downloaded binaries
+        # upload-artifact keeps the source-tree paths
+        # (sysbox-runc/build/amd64/...); sysext-job.sh expects a flat dir
+        # with the four binaries.
+        run: |
+          set -eu
+          mkdir -p flat
+          mv binaries/sysbox-runc/build/amd64/sysbox-runc     flat/sysbox-runc
+          mv binaries/sysbox-fs/build/amd64/sysbox-fs         flat/sysbox-fs
+          mv binaries/sysbox-mgr/build/amd64/sysbox-mgr       flat/sysbox-mgr
+          mv binaries/sysbox-runc/contrib/cmd/recvtty/recvtty flat/recvtty
+          rm -rf binaries
+          mv flat binaries
+
+      - name: Install sysext build dependencies
+        # rsync + fusermount3 are compiled static here (Flatcar ships neither);
+        # squashfs-tools provides mksquashfs for the sysext image.
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential meson ninja-build pkg-config binutils curl squashfs-tools
+
+      - name: Build Flatcar sysext
+        run: bash .github/scripts/sysext-job.sh binaries sysext-out
+
+      - name: Upload sysext
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysbox-sysext
+          path: |
+            sysext-out/*.raw
+            sysext-out/*.sha256
+          if-no-files-found: error
+
   release:
     name: GitHub Release
     runs-on: ubuntu-latest
-    needs: [binaries, deb, apk]
+    needs: [binaries, deb, apk, sysext]
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -242,6 +338,7 @@ jobs:
              release/
           cp dist/sysbox-deb/sysbox-ce*.deb release/
           cp dist/sysbox-apk/*.apk release/
+          cp dist/sysbox-sysext/*.raw dist/sysbox-sysext/*.sha256 release/
           ls -l release/
 
       - name: Compute checksums
@@ -249,7 +346,7 @@ jobs:
         run: |
           set -eu
           sha256sum sysbox-runc sysbox-fs sysbox-mgr recvtty \
-                    sysbox-ce*.deb *.apk > SHA256SUMS.txt
+                    sysbox-ce*.deb *.apk sysbox-*-sysext.raw > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Build release notes from CHANGELOG
@@ -296,4 +393,6 @@ jobs:
             release/recvtty \
             release/sysbox-ce*.deb \
             release/*.apk \
+            release/sysbox-*-sysext.raw \
+            release/sysbox-*-sysext.raw.sha256 \
             release/SHA256SUMS.txt

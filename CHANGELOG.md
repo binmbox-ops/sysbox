@@ -4,11 +4,39 @@ All notable changes to this project will be documented in this file.
 ## [0.8.0] - 2027-01-01
 ### Added
 * Add a Talos Linux system extension (sysbox-pkgr/talos). It packages the sysbox-runc, sysbox-mgr, sysbox-fs and recvtty binaries together with statically linked rsync and fusermount3 (Talos ships neither), registers the `sysbox-runc` containerd CRI runtime handler via /etc/cri/conf.d, and runs the sysbox-mgr and sysbox-fs daemons as Talos extension services in host runner mode so they keep the host PID namespace they require. Requires Talos >= v1.14.0 (HeimdallOS v1.15.0 included). Ships a README, an OCI image build (Dockerfile + build-extension.sh), a static-helper build (build-helpers.sh), and a CI workflow (talos-extension.yml) that bakes the extension into installer boot assets for the latest Talos and HeimdallOS releases with imager.
-* sysbox-mgr: add a `--subid-dir` option (default `/etc`) to relocate the subuid/subgid allocation files, for hosts where `/etc` is read-only (e.g., Talos Linux).
+* sysbox-mgr: add a `--subid-dir` option (default `/etc`) to relocate the subuid/subgid allocation files, for hosts where `/etc` is read-only (e.g., Talos Linux). When `/etc/subuid` and `/etc/subgid` are absent (e.g., a cluster deployed without the `EtcFileConfig` machine config documents), sysbox-mgr falls back to the per-file allocation files under `--subid-dir`, creating the directory if needed; `/etc` keeps precedence when both are present.
 
 ### Changed
 * sysbox-libs: `CmdExists` now resolves commands with `exec.LookPath` instead of spawning `/bin/sh -c "command -v ..."`, so the dependency preflight works on minimal hosts that ship no shell (e.g., Talos Linux).
 * sysbox-runc: resolve the iptables tools (`iptables`, `iptables-save`, `iptables-restore`) from `/usr/sbin` and `/sbin` and then fall back to a `$PATH` lookup; minimal hosts (e.g., Talos Linux) ship them in `/usr/bin` only.
+
+### Fixed
+* sysbox-fs: resolve the container init pid reported by sysbox-runc across nested pid namespaces. When the container runtime runs inside a nested pid namespace (e.g., the Talos v1.15 sandboxd workload isolation), sysbox-runc registers the init pid relative to the sandbox pid namespace, which sysbox-fs — running in the host pid namespace — used to misinterpret, failing the registration with ESRCH or, on a pid collision, attaching to an unrelated host process. sysbox-fs now scans the host procfs for the process whose NSpid chain contains the reported pid at a nested level and validates the match against the init's process start time, which sysbox-runc now reports in a new additive proto field (`ContainerData.InitStartTime`). On regular hosts the translation is a validated no-op, and ambiguous or inconsistent resolutions fail closed.
+
+## [0.7.6] - Unreleased
+### Fixed
+* sysbox-fs: close two holes in the nested user-namespace detection added in 0.7.5 ([#1072](https://github.com/nestybox/sysbox/issues/1072), ([#1062](https://github.com/nestybox/sysbox/issues/1062))): the mount/umount requests of a process whose mount namespace is owned by a user namespace nested in the container's are now compared against the owner captured at container registration time, so containers whose init process itself unshares a nested user/mount namespace (e.g., an `unshare -Urm` entrypoint) are detected correctly; and if an nsenter agent still dies before reporting its first-child pid, the request is resumed with CONTINUE (applied by the kernel with the process' own privileges) instead of failing with EINVAL.
+* sysbox-runc: perform the Docker embedded DNS (127.0.0.11) aliasing at container start for Docker >= 28, which removed the libnetwork prestart hook; the resolv.conf update now resolves the per-container read-only anchors back to the original host file (through the host's mountinfo) when writing the DNS update, so the aliasing also works for read-only bind-mounted `resolv.conf` and for system containers started with `--read-only`, and `route_localnet` is enabled inside the container's netns ([#1063](https://github.com/nestybox/sysbox/issues/1063)).
+* sysbox-pkgr/k8s: pick the containerd config template that the RKE2/k3s service actually applies on k3s v1.37 and RKE2 1.33+ (containerd 2.x) — when both `config-v3.toml.tmpl` and `config.toml.tmpl` are present the service applies `config-v3.toml.tmpl` and ignores `config.toml.tmpl`, so patch the version 3 template for a version 3 config (and `config.toml.tmpl` when it is the only template) instead of only `config.toml.tmpl`, so the `sysbox-runc` registration survives service restarts on these hosts; never create `config.toml.tmpl` on a version 3 host (that would downgrade the config to version 2), warn about ephemeral registration instead; report a distinct status when containerd is managed by the k3s/rke2 service (restart it manually — the installer doesn't restart it to avoid taking down the daemonset); and accept Kubernetes v1.36 and v1.37 ([#1000](https://github.com/nestybox/sysbox/issues/1000), [#1068](https://github.com/nestybox/sysbox/issues/1068)).
+* sysbox-pkgr: the sysbox-ce release deb now packages exactly the binaries built by the release workflow's `binaries` job (staged into the packaging container via `SYSBOX_PREBUILT_DIR`, with a byte-for-byte `cmp` verification step) instead of rebuilding them from a source copy without git metadata, so the binaries inside the deb are identical to the released `sysbox-runc`/`sysbox-fs`/`sysbox-mgr` assets and carry the correct commit stamp; the package maintainer is set to binmbox-ops and the release workflow writes the build git identity explicitly.
+
+## [0.7.5] - 2027-01-01
+Release withdrawn on 2027-01-01: the announced #1063 read-only DNS fix was not present in the published build (the fix branch was empty); the fix ships in 0.7.6. The v0.7.5 git tag remains; the GitHub release was removed.
+### Fixed
+* sysbox-fs: resume mount, umount and sysfs/procfs mount requests from processes in nested user namespaces (bubblewrap, `unshare -Urm`, rootless container engines) — they are no longer dispatched to an nsenter agent that cannot join the nested namespaces ([#1072](https://github.com/nestybox/sysbox/issues/1072), [#1062](https://github.com/nestybox/sysbox/issues/1062)).
+* sysbox-runc: mount sysfs in the container's network namespace, so `/sys/class/net` exposes the container's interfaces instead of the host's topology ([#1041](https://github.com/nestybox/sysbox/issues/1041)).
+* sysbox-fs/nsenter: reap only the tracked nsenter parent processes instead of a process-wide `wait4(-1)` sweep, fixing intermittent `fusermount3` waitid/ECHILD failures during concurrent container creation ([#1044](https://github.com/nestybox/sysbox/issues/1044)).
+* sysbox-fs: make the shared-memory sysctl namespacing check hang-proof (raw syscalls in the child, bounded parent wait with a kill timeout), so startup cannot hang when another thread holds a runtime/allocator lock at clone time ([#1047](https://github.com/nestybox/sysbox/issues/1047)).
+* sysbox-pkgr/k8s: register the `sysbox-runc` runtime in the containerd config v3 section that containerd 2.x reads (repairing nodes configured by earlier installers and dropping stale v2 entries); detect the RKE2 and k3s containerd config paths; keep the registration in `config.toml.tmpl` on template-managed nodes so it survives service restarts; copy the default runtime's cgroup driver; wait for the kubelet to report the handler before removing the startup taint ([#1000](https://github.com/nestybox/sysbox/issues/1000)).
+
+## [0.7.4] - 2027-01-01
+### Added
+* CI: security scanning workflows — CodeQL (Go), gosec + govulncheck + Trivy (dependencies and config), with SARIF results uploaded to the Security tab.
+
+### Security
+* Updated the Go toolchain to 1.26.12 and vulnerable dependencies across all Go modules: `golang.org/x/net` v0.64.0, `google.golang.org/grpc` v1.84.1, `go.opentelemetry.io/otel` v1.47.0, `github.com/opencontainers/selinux` v1.13.0 (GO-2025-4098, container escape/DDoS via procfs write redirects), `golang.org/x/text` v0.45.0, `golang.org/x/sys` v0.51.0, `github.com/cilium/ebpf` v0.22.0; `govulncheck` reports zero reachable vulnerabilities in all Sysbox modules.
+* Hardening from the security scans (gosec, CodeQL, Trivy): sysbox-mgr/sysbox-fs log files are created with mode 0600 (G302); sysbox-runc rejects out-of-range `--user` uid/gid and CRIU page-server port values instead of silently truncating them (G109, go/incorrect-integer-conversion).
+* Pinned container base images: sysbox-pkgr/k8s Dockerfile.sysbox-ce uses a digest-pinned base image (plus `yum clean all`), k8s daemonset manifests use fixed image tags, and sysbox-dockerfiles demo images reference tagged/digested bases (DS-0001, KSV-0013).
 
 ## [0.7.3] - 2026-12-31
 ### Added
@@ -21,7 +49,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 * sysbox-mgr: skip default devices not present in the host (e.g. hosts without tun/configfs), so Sysbox starts instead of failing the preflight check.
-* Split mount options on unquoted commas only (nestybox/sysbox#1071): SELinux MLS contexts such as `context="system_u:object_r:container_file_t:s0:c1,c2"` were split at the comma inside the quotes, producing invalid mount options (EINVAL on overlay mounts). Quote-aware SplitOpts in sysbox-libs/overlayUtils, applied to overlay mount options (sysbox-mgr rootfsCloner, sysbox-runc workdir).
+* Split mount options on unquoted commas only ([nestybox/sysbox#1071](https://github.com/nestybox/sysbox/issues/1071)): SELinux MLS contexts such as `context="system_u:object_r:container_file_t:s0:c1,c2"` were split at the comma inside the quotes, producing invalid mount options (EINVAL on overlay mounts). Quote-aware SplitOpts in sysbox-libs/overlayUtils, applied to overlay mount options (sysbox-mgr rootfsCloner, sysbox-runc workdir).
 * sysbox-runc: do not apply the SELinux mount label to binfmt_misc mounts. On SELinux-enabled hosts the kernel rejects a `context=` mount option on non-whitelisted filesystem types (binfmt_misc) mounted inside a user namespace (`selinux_set_mnt_opts()` returns -EACCES), which made every container creation fail; binfmt_misc mounts (added by sysbox-mgr in syscont mode) now get an empty mount label, same as proc/sysfs.
 
 ## [0.7.2] - 2026-11-22
@@ -46,12 +74,12 @@ All notable changes to this project will be documented in this file.
 
 ## [0.7.1] - 2026-07-28
 ### Added
-* Support Sysbox on Ubuntu 24.04 with kernel 6.8+ under containerd 2.x; fixes sysfs mount failures ("mount through procfd: operation not permitted") during container/pod creation (issue #1013).
-* Fix bug where a container's requested `--ulimit nofile` soft value silently failed to apply when the hard limit exceeded Go's internal rlimit cache threshold (issue #1014).
+* Support Sysbox on Ubuntu 24.04 with kernel 6.8+ under containerd 2.x; fixes sysfs mount failures ("mount through procfd: operation not permitted") during container/pod creation (issue [#1013](https://github.com/nestybox/sysbox/issues/1013)).
+* Fix bug where a container's requested `--ulimit nofile` soft value silently failed to apply when the hard limit exceeded Go's internal rlimit cache threshold (issue [#1014](https://github.com/nestybox/sysbox/issues/1014)).
 * Fix nil-pointer crash in sysbox-fs triggered when a container shares another container's network namespace via `docker run --network container:<id>`.
-* Fix deadlock in sysbox-fs that could occur when many Docker containers are started/stopped concurrently inside a Sysbox container (issue #998).
+* Fix deadlock in sysbox-fs that could occur when many Docker containers are started/stopped concurrently inside a Sysbox container (issue [#998](https://github.com/nestybox/sysbox/issues/998)).
 * Fix sysbox-mgr serializing container registration behind a global lock unnecessarily, slowing down concurrent container restores when Docker is slow to respond.
-* Fix bind mounts failing (or silently landing in the wrong place) when a mount's destination is nested inside another pending mount via a symlink in the container image; affected K8s pods mounting a volume at `/run` on images with a `/var/run -> /run` symlink (issue #1026).
+* Fix bind mounts failing (or silently landing in the wrong place) when a mount's destination is nested inside another pending mount via a symlink in the container image; affected K8s pods mounting a volume at `/run` on images with a `/var/run -> /run` symlink (issue [#1026](https://github.com/nestybox/sysbox/issues/1026)).
 * Update grpc dependency to pick up an HTTP/2 flood-protection fix.
 * Remove usage of deprecated Go standard library packages (e.g., `io/ioutil`) across Sysbox components.
 
@@ -68,21 +96,21 @@ All notable changes to this project will be documented in this file.
 
 ## [0.6.7] - 2025-05-09
 ### Added
-  * Add support for binfmt_misc namespacing inside Sysbox containers (kernel 6.7+); issue #592.
+  * Add support for binfmt_misc namespacing inside Sysbox containers (kernel 6.7+); issue [#592](https://github.com/nestybox/sysbox/issues/592).
   * Add edition and version info in sysbox-mgr and sysbox-fs logs.
   * Fix bug when starting/stopping containers with large number of layers, on kernels without idmapping or shiftfs.
-  * Fix bug when unmounting fuse device inside Sysbox container (issue #854).
-  * Fix bug causing failure to open /proc/sys/kernel/shm inside Sysbox container (issues #903, #909).
-  * Fix bug causing false-negatives when checking for shiftfs support in hosts (issue #922)
-  * Fix bug causing sysbox-mgr to consume CPU cycles when idle (issue #915).
+  * Fix bug when unmounting fuse device inside Sysbox container (issue [#854](https://github.com/nestybox/sysbox/issues/854)).
+  * Fix bug causing failure to open /proc/sys/kernel/shm inside Sysbox container (issues [#903](https://github.com/nestybox/sysbox/issues/903), [#909](https://github.com/nestybox/sysbox/issues/909)).
+  * Fix bug causing false-negatives when checking for shiftfs support in hosts (issue [#922](https://github.com/nestybox/sysbox/issues/922))
+  * Fix bug causing sysbox-mgr to consume CPU cycles when idle (issue [#915](https://github.com/nestybox/sysbox/issues/915)).
   * sysbox-deploy-k8s: add support for K8s v1.32 and deprecated support for K8s v1.28.
 
 ## [0.6.6] - 2025-01-03
 ### Added
   * Add support for k8s v1.31 and deprecate k8s v1.27.
-  * Ensure latest OCI runc works inside Sysbox containers (issue #879).
-  * Retry fix for bug in sysbox-fs that resulted in left-over nsenter mounts of procfs and sysfs (issue #829).
-  * Fix bug in parsing of subid limits in /etc/login.defs (issue #870).
+  * Ensure latest OCI runc works inside Sysbox containers (issue [#879](https://github.com/nestybox/sysbox/issues/879)).
+  * Retry fix for bug in sysbox-fs that resulted in left-over nsenter mounts of procfs and sysfs (issue [#829](https://github.com/nestybox/sysbox/issues/829)).
+  * Fix bug in parsing of subid limits in /etc/login.defs (issue [#870](https://github.com/nestybox/sysbox/issues/870)).
   * Fix bug in Sysbox shiftfs checker that was causing false negatives.
 
 ## [0.6.5] - 2024-11-08
@@ -90,12 +118,12 @@ All notable changes to this project will be documented in this file.
   * Update to Golang 1.22.
   * Implement 'relaxed-read-only' mode to ease the bind-mount requirements of read-only containers.
   * Enhance sysbox-fs emulation to allow writes to '/proc/sys/kernel/shm*' paths.
-  * Fix emulation of /proc/sys/kernel/random (issue #785).
-  * Fix bug in sysbox-fs that resulted in left-over nsenter mounts of procfs and sysfs (issue #829).
+  * Fix emulation of /proc/sys/kernel/random (issue [#785](https://github.com/nestybox/sysbox/issues/785)).
+  * Fix bug in sysbox-fs that resulted in left-over nsenter mounts of procfs and sysfs (issue [#829](https://github.com/nestybox/sysbox/issues/829)).
   * Fix issue causing Sysbox to slow down due to the accumulation of large numbers of mountpoints when '--allow-immutable-unmounts' knob is set to 'false'.
-  * Skip dns change when default route doesn't exists (issue #834).
+  * Skip dns change when default route doesn't exists (issue [#834](https://github.com/nestybox/sysbox/issues/834)).
   * Fix issue breaking read() operations over '/sys/kernel' nodes with non-zero offsets.
-  * Return error for disallowed unmount of sysbox-fs managed mountpoint (issue #808).
+  * Return error for disallowed unmount of sysbox-fs managed mountpoint (issue [#808](https://github.com/nestybox/sysbox/issues/808)).
   * sysbox-deploy-k8s: add support for K8s v1.29 and v1.30.
   * sysbox-deploy-k8s: deprecate support of K8s v1.26.
   * sysbox-deploy-k8s: add support for incremental Sysbox upgrades.
@@ -110,17 +138,17 @@ All notable changes to this project will be documented in this file.
 
 ## [0.6.4] - 2024-04-06
 ### Added
-  * Fix to allowing running x86 apps in Sysbox containers (issue #350).
+  * Fix to allowing running x86 apps in Sysbox containers (issue [#350](https://github.com/nestybox/sysbox/issues/350)).
   * Fix sysbox-fs nsenter mount leak.
   * Fix sysbox emulation of /proc and /sys in containers for kernels 6.5+.
   * Add hardening against CVE-2024-21626.
-  * Fix ordering of mounts under /run for containers with systemd (issue #767).
+  * Fix ordering of mounts under /run for containers with systemd (issue [#767](https://github.com/nestybox/sysbox/issues/767)).
 
 ## [0.6.3] - 2024-01-08
 ### Added
-  * Fix to ensure "docker --net=host" works inside Sysbox containers (issue #712).
-  * Fix bug when mounting host kernel headers into containers (issue #727).
-  * Fix emulation of /sys/devices/virtual/* inside containers (issue #719).
+  * Fix to ensure "docker --net=host" works inside Sysbox containers (issue [#712](https://github.com/nestybox/sysbox/issues/712)).
+  * Fix bug when mounting host kernel headers into containers (issue [#727](https://github.com/nestybox/sysbox/issues/727)).
+  * Fix emulation of /sys/devices/virtual/* inside containers (issue [#719](https://github.com/nestybox/sysbox/issues/719)).
   * Don't intercept *xattr syscalls by default (improves performance).
   * Add feature to skip shiftfs and idmapping on specific container files/dirs (via `SYSBOX_SKIP_UID_SHIFT` container env var).
   * Fix bug with fsuid-map-fail-on-error config option.
@@ -143,8 +171,8 @@ All notable changes to this project will be documented in this file.
 ## [0.6.1] - 2023-04-07
 ### Added
   * Added support for ID-mapped overlayfs lower layers; eliminates need for shiftfs and Sysbox rootfs chown; requires kernel 5.19+.
-  * Have Sysbox perform shiftfs and ID-mapping functional checks during init (issue #596).
-  * Fixed rootfs cloning to prevent inode leakage (for hosts with kernel < 5.19 and no shiftfs) (issue #570).
+  * Have Sysbox perform shiftfs and ID-mapping functional checks during init (issue [#596](https://github.com/nestybox/sysbox/issues/596)).
+  * Fixed rootfs cloning to prevent inode leakage (for hosts with kernel < 5.19 and no shiftfs) (issue [#570](https://github.com/nestybox/sysbox/issues/570)).
   * Added support for Kubernetes v1.24 to v1.26.
   * Added --disable-inner-image-preload flag to sysbox-mgr (speeds up Sysbox container startup).
   * Added --syscont-mode flag to sysbox-mgr; allows Sysbox to work in system container mode (default) or regular container mode; the latter is meant for running microservices with stronger isolation.
@@ -156,18 +184,18 @@ All notable changes to this project will be documented in this file.
   * Eliminated Sysbox dependencies on configfs kernel module presence.
   * Fixed emulation of /sys/module/nf_conntrack/parameters inside containers.
   * Added emulation of /sys/devices/virtual/dmi branch inside containers (for hosts where this or inner resources is not present).
-  * Hide /sys/kernel/security inside containers (issue #662)
+  * Hide /sys/kernel/security inside containers (issue [#662](https://github.com/nestybox/sysbox/issues/662))
   * Don't assign more capabilities to the container than those given to Sysbox itself.
   * Don't fail in kernel distros without /lib/modules/<kernel-release>.
   * Increased the pods-per-node limit from 16 to 4K (Sysbox-CE now matches Sysbox-EE on this regard).
   * Extended kubelet config-detection process to multiple drop-in files in sysbox-deploy-k8s daemon-set.
   * Incorporated taints during sysbox-deploy-k8s installation process.
-  * Fixed issue preventing sysbox-deploy-k8s installation in rke2 environments (issue #614).
-  * Fixed issue preventing proper sysbox-deploy-k8s installation in Azure (issue #612).
+  * Fixed issue preventing sysbox-deploy-k8s installation in rke2 environments (issue [#614](https://github.com/nestybox/sysbox/issues/614)).
+  * Fixed issue preventing proper sysbox-deploy-k8s installation in Azure (issue [#612](https://github.com/nestybox/sysbox/issues/612)).
 
 ## [0.5.2] - 2022-05-18
 ### Added
-  * Fixed issue #544 preventing containers initialization within sysbox containers when running latest oci-runc releases (1.1.0-rc.1+).
+  * Fixed issue [#544](https://github.com/nestybox/sysbox/issues/544) preventing containers initialization within sysbox containers when running latest oci-runc releases (1.1.0-rc.1+).
 
 ## [0.5.1] - 2022-04-06
 ### Added
@@ -189,10 +217,10 @@ All notable changes to this project will be documented in this file.
   * Update to golang 1.16.
   * Replaced the per-distro *.deb installation packages with a single deb bundle package.
   * Allow alternative Docker data-root inside a Sysbox container (if Docker is pre-installed in the Sysbox container image).
-  * Fixed segfault when building Docker image inside Sysbox container (issue #484).
-  * Fixed segfault when running python pip install inside nested sysbox container (issue #485).
-  * Fixed issue with running KinD inside a Sysbox container (issue #415).
-  * Fixed problem with shiftfs mounts on Kubernetes persistent volumes (issue #431).
+  * Fixed segfault when building Docker image inside Sysbox container (issue [#484](https://github.com/nestybox/sysbox/issues/484)).
+  * Fixed segfault when running python pip install inside nested sysbox container (issue [#485](https://github.com/nestybox/sysbox/issues/485)).
+  * Fixed issue with running KinD inside a Sysbox container (issue [#415](https://github.com/nestybox/sysbox/issues/415)).
+  * Fixed problem with shiftfs mounts on Kubernetes persistent volumes (issue [#431](https://github.com/nestybox/sysbox/issues/431)).
 
 ### Removed
   * None.
@@ -204,7 +232,7 @@ All notable changes to this project will be documented in this file.
   * Added support for Kinvolk's Flatcar Linux distribution (Sysbox-EE only).
   * Added basic building-blocks to allow Sysbox support on ARM platforms.
   * Fixed issue preventing Sysbox folders from being eliminated from HDD when Sysbox is shutdown.
-  * Enable sys container processes to set 'trusted.overlay.opaque' xattr on files (issue #254).
+  * Enable sys container processes to set 'trusted.overlay.opaque' xattr on files (issue [#254](https://github.com/nestybox/sysbox/issues/254)).
   * Fixed bug resulting in the failure of "mount" operation within a sys container.
   * Made various enhancements to Sysbox's kubernetes installer to simplify its operation.
   * Extend Sysbox's kubernetes installer to support Rancher's RKE k8s distribution.
@@ -221,12 +249,12 @@ All notable changes to this project will be documented in this file.
   * Multiple enhancements in /proc & /sys file-system's emulation logic.
   * Extended installer to allow it to deploy Sysbox in non-strictly-supported distros / releases.
   * Improved security of shiftfs mounts.
-  * Fixed issue impacting sysbox-fs stability in scaling scenarios (issue #266).
-  * Fixed issue preventing sys-container initialization due a recent change in oci-runc (issue #291).
-  * Fixed issue with "--mountpoint" cli knob being ignored (sysbox issue #310).
-  * Fixed issue causing sysbox-fs handlers to stall upon access to a procfs node (issue #306).
-  * Fixed issue preventing write access to 'domainname' procfs node (issue #287).
-  * Fixed issue preventing systemd-based containers from being able to initialize (issue #273).
+  * Fixed issue impacting sysbox-fs stability in scaling scenarios (issue [#266](https://github.com/nestybox/sysbox/issues/266)).
+  * Fixed issue preventing sys-container initialization due a recent change in oci-runc (issue [#291](https://github.com/nestybox/sysbox/issues/291)).
+  * Fixed issue with "--mountpoint" cli knob being ignored (sysbox issue [#310](https://github.com/nestybox/sysbox/issues/310)).
+  * Fixed issue causing sysbox-fs handlers to stall upon access to a procfs node (issue [#306](https://github.com/nestybox/sysbox/issues/306)).
+  * Fixed issue preventing write access to 'domainname' procfs node (issue [#287](https://github.com/nestybox/sysbox/issues/287)).
+  * Fixed issue preventing systemd-based containers from being able to initialize (issue [#273](https://github.com/nestybox/sysbox/issues/273)).
   * Made changes to allow Docker network sharing between containers.
   * Ensure that Sysbox mounts in read-only containers are mounted as read only.
 ### Removed
@@ -245,8 +273,8 @@ All notable changes to this project will be documented in this file.
   * Added config option to configure the Sysbox work directory (defaults to /var/lib/sysbox).
   * Added support and required automation for Sysbox-in-Docker deployments.
   * Fixed sporadic session stalling issue during syscall interception handling.
-  * Fixed sysbox-mgr file descriptor leak (sysbox issue #195).
-  * Fixed problem with "docker --restart" on Sysbox containers (sysbox issue #184).
+  * Fixed sysbox-mgr file descriptor leak (sysbox issue [#195](https://github.com/nestybox/sysbox/issues/195)).
+  * Fixed problem with "docker --restart" on Sysbox containers (sysbox issue [#184](https://github.com/nestybox/sysbox/issues/184)).
   * Fixed race condition in sysbox-fs procfs & sysfs emulation.
   * Fixed problem preventing kernel-headers from being properly imported within sys containers.
   * Fixed inappropriate handling of mount instructions in chroot jail environments.

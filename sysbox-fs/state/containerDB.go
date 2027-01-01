@@ -51,6 +51,10 @@ type containerStateService struct {
 
 	// Pointer to the service providing mount helper/parser capabilities.
 	mts domain.MountServiceIface
+
+	// nsOwnerOf resolves the user-ns owner of a /proc namespace path (it
+	// defaults to domain.UserNSOfMountNS). It's injectable for unit tests.
+	nsOwnerOf func(string) (string, error)
 }
 
 func NewContainerStateService() domain.ContainerStateServiceIface {
@@ -231,6 +235,29 @@ func (css *containerStateService) ContainerRegister(c domain.ContainerIface) err
 			"Container %s not updated",
 			cntr.id,
 		)
+	}
+
+	// Capture the user-ns owner of the container's mount namespace now, while
+	// the container init process is still blocked waiting for the registration
+	// ack (it hasn't exec'd the entrypoint yet). This is the reference for the
+	// nested-user-ns detection on the mount/umount paths: capturing it here,
+	// instead of resolving the init process' mount-ns owner on every request,
+	// keeps the reference stable even when the init process itself unshares a
+	// nested user/mount namespace before doing its mounts.
+	//
+	// The capture is best-effort: on failure, leave the owner empty and let
+	// the nested-user-ns detection fall back to the init process' current
+	// mount-ns owner.
+	ownerOf := css.nsOwnerOf
+	if ownerOf == nil {
+		ownerOf = domain.UserNSOfMountNS
+	}
+	owner, err := ownerOf(fmt.Sprintf("/proc/%d/ns/mnt", currCntr.InitPid()))
+	if err != nil {
+		logrus.Warnf("Container registration warning: failed to capture the user-ns owner of the mount-ns of container %s (init pid %d): %v",
+			formatter.ContainerID{cntr.id}, currCntr.InitPid(), err)
+	} else {
+		currCntr.setRegistrationNSOwner(owner)
 	}
 
 	// In case we don't yet have the netns info for the container's

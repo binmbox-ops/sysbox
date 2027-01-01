@@ -418,3 +418,49 @@ func TestGetContainerStateAfterUpdate(t *testing.T) {
 		t.Fatalf("expected Memory to be 2048 but received %q", state.Config.Cgroups.Memory)
 	}
 }
+
+// TestInitHelperLogLevel verifies the log level fallback used by handleOp()
+// for the initHelper process. A container loaded from state (e.g., by the
+// 'start' command) has no *initProcess, and an empty log level makes the
+// helper's init() panic on logrus.ParseLevel("") before it can start, which
+// would fail every op dispatched that way (e.g., the Docker DNS switch).
+func TestInitHelperLogLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ip   parentProcess
+		want string
+	}{
+		{
+			name: "container loaded from state (no init process)",
+			ip:   nil,
+			want: "info",
+		},
+		{
+			name: "restored init process (not an *initProcess)",
+			ip:   &nonChildProcess{},
+			want: "info",
+		},
+		{
+			name: "init process without a process record",
+			ip:   &initProcess{},
+			want: "info",
+		},
+		{
+			name: "init process with an empty log level",
+			ip:   &initProcess{process: &Process{LogLevel: ""}},
+			want: "info",
+		},
+		{
+			name: "init process with a log level",
+			ip:   &initProcess{process: &Process{LogLevel: "debug"}},
+			want: "debug",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &linuxContainer{initProcess: tc.ip}
+			if got := c.initHelperLogLevel(); got != tc.want {
+				t.Fatalf("initHelperLogLevel() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

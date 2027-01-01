@@ -50,7 +50,7 @@ type opReq struct {
 	Rootfs            string    `json:"rootfs"`
 	FsuidMapFailOnErr bool      `json:"fsuid_map_fail_on_err"`
 
-	// bind
+	// bind: the mount to perform.
 	Mount configs.Mount `json:"mount"`
 	Label string        `json:"label"`
 
