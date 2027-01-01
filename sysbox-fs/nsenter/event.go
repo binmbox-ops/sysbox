@@ -48,6 +48,15 @@ import (
 
 const oobMaxFds = 4 // Max fds that can be sent via SCM_RIGHTS from nsenter agent to sysbox-fs.
 
+// ErrFirstChildPid is returned by SendRequest when the nsenter agent's parent
+// process dies before reporting the first-child pid (the agent dies, e.g.,
+// when it can't enter the tracee's namespaces because its mount namespace is
+// owned by a user namespace nested in the container's; see
+// nestybox/sysbox#1072). Callers that dispatched the agent on behalf of a
+// process the agent can't enter can fall back to resuming the syscall with
+// the process' own privileges instead of failing it.
+var ErrFirstChildPid = errors.New("Error receiving first-child pid")
+
 func init() {
 	if len(os.Args) > 1 && os.Args[1] == "nsenter" {
 		runtime.GOMAXPROCS(1)
@@ -657,7 +666,7 @@ func (e *NSenterEvent) SendRequest() error {
 		// (nestybox/sysbox#1044).
 		e.reaper.trackParent(cmd.Process)
 		e.reaper.nsenterReapReq()
-		return errors.New("Error receiving first-child pid")
+		return ErrFirstChildPid
 	}
 
 	firstChildProcess, err := os.FindProcess(pid.PidFirstChild)

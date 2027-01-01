@@ -43,6 +43,7 @@ type container struct {
 	regCompleted    bool                        // registration completion flag
 	procRoPaths     []string                    // OCI spec read-only proc paths
 	procMaskPaths   []string                    // OCI spec masked proc paths
+	regNSOwner      string                      // user-ns owner of the container's mnt-ns, captured at registration time
 	mountInfoParser domain.MountInfoParserIface // Per container mountinfo DB & parser
 	dataStore       map[string][]byte           // Per container data store for FUSE handlers (procfs, sysfs, etc); maps fuse path to data.
 	initProc        domain.ProcessIface         // container's init process
@@ -161,6 +162,30 @@ func (c *container) InitProc() domain.ProcessIface {
 	defer c.intLock.RUnlock()
 
 	return c.initProc
+}
+
+// RegistrationNSOwner returns an identifier of the user namespace that owned
+// the container's mount namespace at container registration time (e.g.,
+// "user:[4026531837]"), or an empty string if it couldn't be determined.
+//
+// It's captured while the container init process is still blocked waiting for
+// the registration ack (before it exec's the entrypoint), so it doesn't change
+// when the init process itself unshares a nested user/mount namespace; see
+// the nested-user-ns detection in the seccomp package.
+func (c *container) RegistrationNSOwner() string {
+	c.intLock.RLock()
+	defer c.intLock.RUnlock()
+
+	return c.regNSOwner
+}
+
+// setRegistrationNSOwner records the user-ns owner of the container's mount
+// namespace captured at registration time.
+func (c *container) setRegistrationNSOwner(owner string) {
+	c.intLock.Lock()
+	defer c.intLock.Unlock()
+
+	c.regNSOwner = owner
 }
 
 func (c *container) IsRootMountID(id int) (bool, error) {

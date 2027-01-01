@@ -22,41 +22,15 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/nestybox/sysbox-fs/domain"
 	"github.com/sirupsen/logrus"
-	"golang.org/x/sys/unix"
 )
 
 // userNSOfMountNS returns an identifier of the user namespace that owns the
 // mount namespace referenced by the given /proc namespace path (e.g.,
-// "/proc/1234/ns/mnt").
-//
-// The identifier is the target of the /proc/self/fd symlink pointing to a
-// file descriptor referring to the owning user namespace (e.g.,
-// "user:[4026531837]"), and so it uniquely identifies the user namespace.
+// "/proc/1234/ns/mnt"). See domain.UserNSOfMountNS.
 func userNSOfMountNS(nsPath string) (string, error) {
-	fd, err := unix.Open(nsPath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return "", fmt.Errorf("failed to open %s: %w", nsPath, err)
-	}
-	defer unix.Close(fd)
-
-	// NS_GET_USERNS returns (as the ioctl return value, not through the
-	// ioctl argument) a file descriptor referring to the user namespace that
-	// owns the given namespace.
-	ret, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd),
-		uintptr(unix.NS_GET_USERNS), 0)
-	if errno != 0 {
-		return "", fmt.Errorf("failed to get the user-ns owner of %s: %w", nsPath, errno)
-	}
-	ownerFD := int(ret)
-	defer unix.Close(ownerFD)
-
-	owner, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", ownerFD))
-	if err != nil {
-		return "", fmt.Errorf("failed to read the user-ns owner of %s: %w", nsPath, err)
-	}
-
-	return owner, nil
+	return domain.UserNSOfMountNS(nsPath)
 }
 
 // inNestedUserNS reports whether the mount namespace of the process with the
@@ -192,6 +166,37 @@ func inNestedUserNSWith(pid uint32, containerPid uint32, ownerOf func(string) (s
 	return traceeOwner != containerOwner, nil
 }
 
+// inNestedUserNSWithOwner is inNestedUserNS comparing the tracee's mount-ns
+// owner against the user-ns owner of the container's mount namespace as
+// captured at container registration time (capturedOwner), instead of the
+// mount-ns owner of the container init process' CURRENT mount namespace.
+//
+// The registration-time reference is what makes the detection correct when
+// the container init process itself unshares a nested user/mount namespace
+// before doing its mounts (e.g., an "unshare -Urm" entrypoint): the init
+// process' current mount-ns owner would then equal the tracee's, and the
+// request would be misclassified as not nested (see nestybox/sysbox#1072).
+//
+// When no owner was captured at registration time (capturedOwner is empty),
+// fall back to the init process' current mount-ns owner (the behavior up to
+// 0.7.5).
+func inNestedUserNSWithOwner(pid uint32, containerPid uint32, capturedOwner string, ownerOf func(string) (string, error)) (bool, error) {
+	traceeOwner, err := ownerOf(fmt.Sprintf("/proc/%d/ns/mnt", pid))
+	if err != nil {
+		return false, err
+	}
+
+	ref := capturedOwner
+	if ref == "" {
+		ref, err = ownerOf(fmt.Sprintf("/proc/%d/ns/mnt", containerPid))
+		if err != nil {
+			return false, err
+		}
+	}
+
+	return traceeOwner != ref, nil
+}
+
 // inNestedUserNSCached is inNestedUserNS with the mount-ns owner of both
 // processes resolved through the given cache (see mountNSOwnerCache).
 func inNestedUserNSCached(pid uint32, containerPid uint32, cache *mountNSOwnerCache) (bool, error) {
@@ -206,6 +211,25 @@ func inNestedUserNSCached(pid uint32, containerPid uint32, cache *mountNSOwnerCa
 	}
 
 	return traceeOwner != containerOwner, nil
+}
+
+// inNestedUserNSCachedOwner is inNestedUserNSWithOwner with the tracee's
+// mount-ns owner resolved through the given cache (see mountNSOwnerCache).
+func inNestedUserNSCachedOwner(pid uint32, containerPid uint32, capturedOwner string, cache *mountNSOwnerCache) (bool, error) {
+	traceeOwner, err := cache.owner(pid)
+	if err != nil {
+		return false, err
+	}
+
+	ref := capturedOwner
+	if ref == "" {
+		ref, err = cache.owner(containerPid)
+		if err != nil {
+			return false, err
+		}
+	}
+
+	return traceeOwner != ref, nil
 }
 
 // mountRequestFromNestedUserNS reports whether a mount request (op) from the
@@ -250,6 +274,27 @@ func mountRequestFromNestedUserNSCached(pid uint32, containerPid uint32, op stri
 
 func mountRequestFromNestedUserNSSlow(pid uint32, containerPid uint32, op string) bool {
 	nested, err := inNestedUserNS(pid, containerPid)
+	if err != nil {
+		logrus.Debugf("Failed to determine the user-ns owner of the mount-ns of pids %d/%d: %v", pid, containerPid, err)
+		return false
+	}
+
+	if !nested {
+		return false
+	}
+
+	logrus.Debugf("Resuming %s with CONTINUE: the mount-ns of pid %d is owned by a user-ns different from the container's", op, pid)
+
+	return true
+}
+
+// mountRequestFromNestedUserNSCachedOwner is
+// mountRequestFromNestedUserNSCached comparing against the user-ns owner of
+// the container's mount namespace as captured at container registration time
+// (see inNestedUserNSWithOwner), falling back to the container init
+// process' current mount-ns owner when nothing was captured.
+func mountRequestFromNestedUserNSCachedOwner(pid uint32, containerPid uint32, capturedOwner, op string, cache *mountNSOwnerCache) bool {
+	nested, err := inNestedUserNSCachedOwner(pid, containerPid, capturedOwner, cache)
 	if err != nil {
 		logrus.Debugf("Failed to determine the user-ns owner of the mount-ns of pids %d/%d: %v", pid, containerPid, err)
 		return false

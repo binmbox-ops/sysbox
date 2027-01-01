@@ -114,7 +114,7 @@ func (u *umountSyscallInfo) process() (*sysResponse, error) {
 			// to perform the unmount can't enter the process' namespaces, so
 			// resume the unmount with CONTINUE as well.
 			if initProc := u.cntr.InitProc(); initProc != nil &&
-				mountRequestFromNestedUserNSCached(u.pid, initProc.Pid(), info.FsType+" unmount", containerUserNSCache) {
+				mountRequestFromNestedUserNSCachedOwner(u.pid, initProc.Pid(), u.cntr.RegistrationNSOwner(), info.FsType+" unmount", containerUserNSCache) {
 				return u.tracer.createContinueResponse(u.reqId), nil
 			}
 

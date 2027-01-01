@@ -17,7 +17,9 @@
 package state
 
 import (
+	"errors"
 	"io/ioutil"
+	"os"
 	"reflect"
 	"sync"
 	"testing"
@@ -834,4 +836,93 @@ func TestContainerStateService_FuseServerLifecycleDoesNotBlock(t *testing.T) {
 	if err := <-slowDone; err != nil {
 		t.Fatalf("ContainerUnregister() error = %v", err)
 	}
+}
+
+// newRegisteredTestContainer sets up a pre-registered container (as the
+// container-state tests do) and the service it registers with.
+func newRegisteredTestContainer(id string, initPid uint32) (*containerStateService, *container) {
+	css := NewContainerStateService().(*containerStateService)
+
+	fs := &mocks.FuseServerServiceIface{}
+	ms := &mocks.MountServiceIface{}
+	css.Setup(fs, prs, ios, ms)
+
+	cntr := &container{
+		id:       id,
+		initPid:  initPid,
+		initProc: prs.ProcessCreate(initPid, 0, 0),
+	}
+	cntr.service = css
+	cntr.InitProc().CreateNsInodes(123456)
+
+	css.idTable[cntr.id] = cntr
+
+	fs.On("FuseServerCntrRegComplete", cntr).Return(nil)
+	ms.On("NewMountInfoParser", cntr, cntr.initProc, true, true, true).Return(nil, nil)
+
+	return css, cntr
+}
+
+// ContainerRegister must capture the user-ns owner of the container's mount
+// namespace (the reference for the nested-user-ns detection on the mount and
+// umount paths), while the container init process is still blocked waiting
+// for the registration ack.
+func Test_containerStateService_ContainerRegisterNSOwnerCapture(t *testing.T) {
+	t.Run("captured owner recorded", func(t *testing.T) {
+		css, cntr := newRegisteredTestContainer("cap1", 1001)
+
+		var resolved []string
+		css.nsOwnerOf = func(path string) (string, error) {
+			resolved = append(resolved, path)
+			return "user:[42]", nil
+		}
+
+		if err := css.ContainerRegister(cntr); err != nil {
+			t.Fatalf("ContainerRegister() error = %v", err)
+		}
+
+		if got := cntr.RegistrationNSOwner(); got != "user:[42]" {
+			t.Fatalf("RegistrationNSOwner() = %q, want %q", got, "user:[42]")
+		}
+		if len(resolved) != 1 || resolved[0] != "/proc/1001/ns/mnt" {
+			t.Fatalf("unexpected namespace path(s) resolved at registration: %v", resolved)
+		}
+	})
+
+	t.Run("capture failure is non-fatal", func(t *testing.T) {
+		css, cntr := newRegisteredTestContainer("cap2", 1001)
+
+		css.nsOwnerOf = func(path string) (string, error) {
+			return "", errors.New("injected failure")
+		}
+
+		// The registration must complete (the nested-user-ns detection
+		// falls back to the init process' current mount-ns owner when no
+		// owner was captured).
+		if err := css.ContainerRegister(cntr); err != nil {
+			t.Fatalf("ContainerRegister() error = %v", err)
+		}
+		if got := cntr.RegistrationNSOwner(); got != "" {
+			t.Fatalf("RegistrationNSOwner() = %q, want empty", got)
+		}
+	})
+
+	t.Run("default resolver captures the real owner", func(t *testing.T) {
+		css, cntr := newRegisteredTestContainer("cap3", uint32(os.Getpid()))
+
+		want, err := domain.UserNSOfMountNS("/proc/self/ns/mnt")
+		if err != nil {
+			t.Skipf("cannot inspect the test process' namespaces: %v", err)
+		}
+
+		// No injected resolver: the default (domain.UserNSOfMountNS) must
+		// capture the owner of the container init process' mount
+		// namespace.
+		if err := css.ContainerRegister(cntr); err != nil {
+			t.Fatalf("ContainerRegister() error = %v", err)
+		}
+		if got := cntr.RegistrationNSOwner(); got != want {
+			t.Fatalf("RegistrationNSOwner() = %q, want %q", got, want)
+		}
+	})
 }
