@@ -67,7 +67,10 @@ SOURCES=$(addprefix sources/, $(SOURCE_FILES))
 PREBUILT_BINARIES = sysbox-runc sysbox-fs sysbox-mgr
 
 ifeq ($(SYSBOX_PREBUILT_DIR),)
-PREBUILT_TARGET :=
+# Without SYSBOX_PREBUILT_DIR, drop any sources/prebuilt left over from a
+# previous release build, so a dev build never silently packages stale
+# prebuilt binaries.
+PREBUILT_TARGET := sources/prebuilt-clean
 else
 PREBUILT_TARGET := sources/prebuilt
 endif
@@ -125,14 +128,14 @@ debian: ## Build Debian packages
 debian: debian-buster debian-bullseye
 
 debian-buster: ## Build Debian Buster package
-debian-buster: $(SOURCES)
+debian-buster: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
 	$(CHOWN) -R $(shell id -u):$(shell id -g) build/$(ARCH)/$@
 
 debian-bullseye: ## Build Debian Bullseye package
-debian-bullseye: $(SOURCES)
+debian-bullseye: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
@@ -142,21 +145,21 @@ ubuntu: ## Build Ubuntu packages
 ubuntu: ubuntu-bionic ubuntu-focal ubuntu-jammy
 
 ubuntu-bionic: ## Build Ubuntu Bionic package
-ubuntu-bionic: $(SOURCES)
+ubuntu-bionic: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
 	$(CHOWN) -R $(shell id -u):$(shell id -g) build/$(ARCH)/$@
 
 ubuntu-focal: ## Build Ubuntu Focal package
-ubuntu-focal: $(SOURCES)
+ubuntu-focal: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
 	$(CHOWN) -R $(shell id -u):$(shell id -g) build/$(ARCH)/$@
 
 ubuntu-jammy: ## Build Ubuntu Jammy package
-ubuntu-jammy: $(SOURCES)
+ubuntu-jammy: $(SOURCES) $(PREBUILT_TARGET)
 	@echo "== Building packages for $@ =="
 	$(DOCKER_BUILD)
 	$(DOCKER_RUN)
@@ -210,6 +213,9 @@ sources/99-sysbox-sysctl.conf: ../systemd/99-sysbox-sysctl.conf
 sources/50-sysbox-mod.conf: ../systemd/50-sysbox-mod.conf
 	mkdir -p $(@D)
 	cp $< $@
+
+sources/prebuilt-clean:
+	@rm -rf sources/prebuilt
 
 sources/prebuilt:
 	@for bin in $(PREBUILT_BINARIES); do \

@@ -12,11 +12,14 @@ override_dh_builddeb:
 	dh_builddeb -- -Zxz
 
 override_dh_auto_build:
-	# Build sysbox's components, unless the release pipeline staged prebuilt
-	# binaries in /sources/prebuilt (the release workflow packages the exact
-	# binaries it ships as release assets; recompiling in here could never
-	# reproduce them byte-for-byte).
-	if [ -x /sources/prebuilt/sysbox-runc ]; then
+	# Build sysbox's components, unless the release pipeline staged all the
+	# prebuilt binaries in /sources/prebuilt (the release workflow packages
+	# the exact binaries it ships as release assets; recompiling in here
+	# could never reproduce them byte-for-byte). A partially staged set is
+	# not accepted: build from source instead.
+	if [ -x /sources/prebuilt/sysbox-runc ] && \
+	   [ -x /sources/prebuilt/sysbox-mgr ] && \
+	   [ -x /sources/prebuilt/sysbox-fs ]; then
 		echo "packaging prebuilt binaries from /sources/prebuilt"
 	else
 		cd sysbox && make sysbox-static-local
@@ -34,8 +37,10 @@ SHELL=/bin/bash
 override_dh_auto_install:
 	# Sysbox binaries will be installed through the regular (makefile) process,
 	# or taken as-is from /sources/prebuilt when the release pipeline staged
-	# them there.
-	if [ -x /sources/prebuilt/sysbox-runc ]; then
+	# all three of them there (same condition as override_dh_auto_build).
+	if [ -x /sources/prebuilt/sysbox-runc ] && \
+	   [ -x /sources/prebuilt/sysbox-mgr ] && \
+	   [ -x /sources/prebuilt/sysbox-fs ]; then
 		install -D -m0755 /sources/prebuilt/sysbox-fs \
 			debian/sysbox-ce/usr/bin/sysbox-fs
 		install -D -m0755 /sources/prebuilt/sysbox-mgr \

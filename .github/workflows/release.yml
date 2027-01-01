@@ -178,12 +178,14 @@ jobs:
         run: |
           set -eu
           mkdir -p "${HOME}/.local" build/amd64/ubuntu-jammy
-          # Minimal gitconfig so the bind-mount above has a real file; the
-          # changelog generator falls back to this identity when the source
-          # copy carries no git metadata for the release tag.
-          [[ -f "${HOME}/.gitconfig" ]] || \
-            printf '[user]\n\tname = %s\n\temail = %s@users.noreply.github.com\n' \
-              "${GITHUB_ACTOR}" "${GITHUB_ACTOR}" > "${HOME}/.gitconfig"
+          # Gitconfig so the bind-mount above has a real file; the changelog
+          # generator falls back to this identity when the source copy carries
+          # no git metadata for the release tag. Always write the release
+          # maintainer identity explicitly: GITHUB_ACTOR can be a bot (with an
+          # email shape that is not a valid noreply address), and a
+          # pre-existing ~/.gitconfig would leak a foreign identity.
+          git config --global user.name "binmbox-ops"
+          git config --global user.email "278851190+binmbox-ops@users.noreply.github.com"
           # Build the release-baseline image and run it (jammy + golang:1.22,
           # inner dockerd, dpkg-buildpackage via sysbox-ce/rules; with
           # SYSBOX_PREBUILT_DIR set the container only packages the binaries,
@@ -194,7 +196,8 @@ jobs:
       - name: Verify the deb carries the release binaries
         run: |
           set -eu
-          deb=$(ls sysbox-pkgr/deb/build/amd64/ubuntu-jammy/sysbox-ce*.deb)
+          deb=$(ls sysbox-pkgr/deb/build/amd64/ubuntu-jammy/sysbox-ce*.deb | head -n1)
+          [ -f "${deb}" ] || exit 1
           mkdir deb-contents
           dpkg-deb -x "${deb}" deb-contents
           for bin in sysbox-runc sysbox-fs sysbox-mgr; do
