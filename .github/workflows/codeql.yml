@@ -2,7 +2,12 @@
 # CodeQL code scanning for the Go sources.
 #
 # Findings land in the Security tab; the analysis itself does not fail the
-# build (owner directive: findings are triaged before any fix).
+# build on alerts (owner directive: findings are triaged before any fix).
+#
+# Go has no build-mode: none, so the workflow does a manual build: the same
+# dependencies, protoc codegen and per-module `go build` that ci.yml uses
+# (sysbox-ipc generates its gRPC/protobuf code at build time; runc/fs/mgr
+# import it).
 #
 
 name: codeql
@@ -22,6 +27,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Same pin as ci.yml.
+  GO_VERSION: '1.25.4'
+  GO_MODULES: 'sysbox-runc sysbox-fs sysbox-mgr sysbox-ipc'
+
 jobs:
   analyze:
     name: analyze (go)
@@ -34,13 +44,47 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libseccomp-dev git unzip
+
+      - name: Install protoc (protobuf codegen)
+        # Same steps as ci.yml.
+        run: |
+          set -eu
+          protover=21.12
+          curl -fsSLO "https://github.com/protocolbuffers/protobuf/releases/download/v${protover}/protoc-${protover}-linux-x86_64.zip"
+          sudo unzip -q "protoc-${protover}-linux-x86_64.zip" -d /usr/local
+          rm -f "protoc-${protover}-linux-x86_64.zip"
+          go install github.com/golang/protobuf/protoc-gen-go@latest
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
+          protoc --version
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
           languages: go
-          # The protobuf-dependent packages cannot be built without codegen;
-          # build-mode none extracts what is analyzable from the sources.
-          build-mode: none
+          build-mode: manual
+
+      - name: Generate sysbox-ipc protobuf code
+        run: make sysbox-ipc
+
+      - name: Build Go modules (traced by CodeQL)
+        run: |
+          set -eu
+          for mod in ${GO_MODULES}; do
+            echo "::group::go build ${mod}"
+            (cd "${mod}" && go build ./...)
+            echo "::endgroup::"
+          done
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
