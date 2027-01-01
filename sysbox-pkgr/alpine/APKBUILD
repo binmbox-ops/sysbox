@@ -23,18 +23,29 @@ license="Apache-2.0"
 # The openrc service is POSIX sh — bash is NOT a runtime dependency.
 depends="rsync fuse3"
 options="!check !strip"
+# Kernel modules sysbox needs are declared in sysbox.modules-load, installed
+# to /etc/modules-load.d/sysbox.conf (loaded at boot by the OpenRC modules
+# service) and loaded immediately on "apk add sysbox" by the post-install
+# hook. No dependency on a specific kernel flavor is declared: the modules
+# are in-tree, and pinning linux-lts/linux-virt/*-kmod would break other
+# kernels; the modules-load.d + post-install pattern degrades gracefully.
+install="sysbox.post-install"
 source="sysbox-runc
 	sysbox-fs
 	sysbox-mgr
 	recvtty
 	sysbox.initd
+	sysbox.modules-load
+	sysbox.post-install
 	README.alpine"
 sha256sums="b8cef13cc1d0cdca96ea293f7a0352d4eff391457a3d3bfcc96768db69cbd4a9  sysbox-runc
 78efa82dd666edbdd05b4be74345914b5ebbe90cbc1b87fcb7b24422832f2562  sysbox-fs
 0dcd352df49b8f82cf2a25ca1f110d6babcbffcae4196ddbce5f2cb9b69a2137  sysbox-mgr
 f89be576e723a235160466e70df63691a02453d850c0269e61b758bc85fabfe0  recvtty
-0cc04e23a7acefb2fc214bed01ff3a541e9dce33d815235d25442241503887e1  sysbox.initd
-ae07da1f0f0e813caf18c51aa1f28af9257d781fbafdfd5454d41d0bea63d802  README.alpine"
+643f693d94283f12ee65828e766e4ffa0df229cc3b6f308192ece7533fa5a8de  sysbox.initd
+6a6f326526d3a1737afa652e29d3e92c903f508cdd98e2632a2bab403d897853  sysbox.modules-load
+928cb162dfeef34e09ba437f3d18ccbd9c456bd6f620d6b371438e2786c94114  sysbox.post-install
+9e7a4b2e54a2f4d7fe89598aa4c4aced82ec1d8204135c27fda494da48594ef1  README.alpine"
 
 build() {
 	# Binaries are prebuilt static artifacts; nothing to compile here.
@@ -47,5 +58,6 @@ package() {
 	install -Dm755 "$srcdir"/sysbox-mgr  "$pkgdir"/usr/bin/sysbox-mgr
 	install -Dm755 "$srcdir"/recvtty     "$pkgdir"/usr/bin/recvtty
 	install -Dm755 "$srcdir"/sysbox.initd "$pkgdir"/etc/init.d/sysbox
+	install -Dm644 "$srcdir"/sysbox.modules-load "$pkgdir"/etc/modules-load.d/sysbox.conf
 	install -Dm644 "$srcdir"/README.alpine "$pkgdir"/usr/share/doc/sysbox/README.alpine
 }

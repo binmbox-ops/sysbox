@@ -12,7 +12,11 @@ log_fs="/var/log/sysbox-fs.log"
 
 depend() {
 	before docker
-	need localmount
+	# The kernel modules sysbox needs are loaded by the OpenRC modules
+	# service from /etc/modules-load.d/sysbox.conf (installed by this
+	# package); the post-install hook loads them on "apk add sysbox".
+	need modules localmount
+	after modules
 }
 
 # Wait until the daemon logs "Ready" (up to $3 seconds); fail fast if it died.
@@ -52,10 +56,9 @@ _wait_gone() {
 start() {
 	mkdir -p /run/sysbox
 
-	# Kernel prerequisites (best effort): tun device for the default
-	# sysbox device, configfs for dummy configfs folders in containers.
-	modprobe tun 2>/dev/null
-	modprobe configfs 2>/dev/null
+	# Kernel prerequisites (best effort): the tun and configfs modules
+	# are loaded via /etc/modules-load.d/sysbox.conf (see depend() above);
+	# mount configfs for the dummy configfs folders in containers.
 	if [ ! -d /sys/kernel/config ]; then
 		mount -t configfs none /sys/kernel/config 2>/dev/null
 	fi

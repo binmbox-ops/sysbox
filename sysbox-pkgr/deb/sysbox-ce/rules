@@ -27,6 +27,15 @@ override_dh_auto_build:
 
 override_dh_auto_test:
 
+# The release pipeline stages the exact binaries the workflow ships as
+# release assets in /sources/prebuilt (see override_dh_auto_build) and
+# verifies that the deb carries them byte-for-byte. debhelper's default
+# dh_strip step rewrites the packaged binaries (strip --remove-section=
+# .comment --remove-section=.note, plus objcopy --add-gnu-debuglink for
+# the dbgsym split), which breaks that identity, so disable stripping
+# entirely and ship the binaries as they are.
+override_dh_strip:
+
 # Override dwz to avoid issues in debian-buster with debhelper=12 compat.
 override_dh_dwz:
 
