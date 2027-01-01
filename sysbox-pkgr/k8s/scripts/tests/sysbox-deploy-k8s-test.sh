@@ -324,16 +324,35 @@ test_get_containerd_conf_template() {
 	host_containerd_conf_file="${conf}"
 	assert_eq "only config.toml.tmpl" "$(get_containerd_conf_template)" "${v2tmpl}"
 
-	# Both present -> config.toml.tmpl wins (the service generates v2).
+	# Both present on a version 3 host -> config-v3.toml.tmpl wins (the
+	# service applies it and ignores config.toml.tmpl; verified on k3s
+	# v1.37.4).
+	printf '# DO NOT EDIT. Use config-v3.toml.tmpl instead.\nversion = 3\n' >"${conf}"
 	touch "${v3tmpl}"
 	host_containerd_conf_file="${conf}"
-	assert_eq "both templates: config.toml.tmpl wins" "$(get_containerd_conf_template)" "${v2tmpl}"
+	assert_eq "both templates, v3 host: config-v3.toml.tmpl wins" "$(get_containerd_conf_template)" "${v3tmpl}"
+
+	# Both present while the config is still version 2 (generated from
+	# config.toml.tmpl before config-v3.toml.tmpl appeared) -> the service
+	# still applies config-v3.toml.tmpl (verified: regardless of file
+	# creation order), so that is the template to patch.
+	printf 'version = 2\n' >"${conf}"
+	host_containerd_conf_file="${conf}"
+	assert_eq "both templates, v2 config: config-v3.toml.tmpl wins" "$(get_containerd_conf_template)" "${v3tmpl}"
 	rm -f "${v2tmpl}"
 
 	# Only config-v3.toml.tmpl + a version 3 config -> config-v3.toml.tmpl.
 	printf 'version = 3\n' >"${conf}"
 	host_containerd_conf_file="${conf}"
 	assert_eq "only config-v3 + v3 config" "$(get_containerd_conf_template)" "${v3tmpl}"
+
+	# v2 header left over from a removed config.toml.tmpl, with
+	# config-v3.toml.tmpl present -> the service applies config-v3.toml.tmpl
+	# (version 3).
+	printf '# DO NOT EDIT. Use config.toml.tmpl instead.\nversion = 2\n' >"${conf}"
+	host_containerd_conf_file="${conf}"
+	assert_eq "v2 header, only config-v3 tmpl" "$(get_containerd_conf_template)" "${v3tmpl}"
+	rm -f "${v3tmpl}"
 
 	# k3s v1.37 generated config (version 3 + "Use config-v3.toml.tmpl"
 	# header) with no template present -> selects config-v3.toml.tmpl (the
@@ -427,9 +446,10 @@ test_containerd_conf_template() {
 		fail=$((fail + 1))
 	fi
 
-	# Both templates present: config.toml.tmpl is the applicable one (the
-	# service generates v2), so the v2 section goes there and config-v3 is
-	# left untouched.
+	# Both templates present: the service applies config-v3.toml.tmpl and
+	# ignores config.toml.tmpl (verified on k3s v1.37.4, regardless of file
+	# creation order), so the version 3 section goes into
+	# config-v3.toml.tmpl and config.toml.tmpl is left untouched.
 	rm -f "${v2tmpl}" "${v2tmpl}.sysbox-bak"
 	printf 'version = 2\n' >"${conf}"
 	printf 'version = 2\n' >"${v2tmpl}"
@@ -438,8 +458,10 @@ test_containerd_conf_template() {
 	rc=0
 	patch_containerd_conf_template >/dev/null 2>&1 || rc=$?
 	assert_rc "both templates: status 0" "${rc}" "0"
-	if grep -q 'runtimes.sysbox-runc\]' "${v2tmpl}" && ! grep -q 'sysbox-runc' "${v3tmpl}"; then
-		echo "PASS: both templates -> config.toml.tmpl patched, config-v3 untouched"
+	if grep -q 'runtimes.sysbox-runc\]' "${v3tmpl}" &&
+		grep -q 'plugins."io.containerd.cri.v1.runtime"' "${v3tmpl}" &&
+		! grep -q 'sysbox-runc' "${v2tmpl}"; then
+		echo "PASS: both templates -> config-v3.toml.tmpl patched, config.toml.tmpl untouched"
 		pass=$((pass + 1))
 	else
 		echo "FAIL: both templates -> wrong template patched"

@@ -717,17 +717,25 @@ function get_containerd_config_version() {
 #
 # k3s (and RKE2 1.33+ on containerd 2.x) ships two template schemes:
 #
-#   - config.toml.tmpl:    the legacy template; when present, the service
-#                          renders a version 2 config from it.
-#   - config-v3.toml.tmpl: the version 3 template (containerd 2.x); when the
-#                          config is version 3 (or its header points at
-#                          config-v3.toml.tmpl, as k3s v1.37 writes) and
-#                          config.toml.tmpl is absent, the service renders a
-#                          version 3 config from it.
+#   - config.toml.tmpl:    the legacy template; when it is the only template
+#                          present, the service renders a version 2 config
+#                          from it (and writes a "Use config.toml.tmpl
+#                          instead" header into the generated config).
+#   - config-v3.toml.tmpl: the version 3 template (containerd 2.x); when it
+#                          is present, the service renders a version 3 config
+#                          from it.
 #
-# Verified on k3s v1.37: if config.toml.tmpl exists the service generates a
-# version 2 config; if only config-v3.toml.tmpl exists it generates version
-# 3. So config.toml.tmpl takes precedence when both are present.
+# Verified on k3s v1.37.4: when both templates are present the service
+# applies config-v3.toml.tmpl and ignores config.toml.tmpl (regardless of
+# file creation order), and the generated config carries a "Use
+# config-v3.toml.tmpl instead" header. So config-v3.toml.tmpl takes
+# precedence when both are present.
+#
+# Operator rule (k3s v1.37 / RKE2 1.33+ with a version 3 config): create
+# config-v3.toml.tmpl (e.g., containing '{{ template "base" . }}') so the
+# sysbox-runc registration survives restarts; creating config.toml.tmpl
+# instead switches the service to a version 2 config. When both templates
+# exist the service applies config-v3.toml.tmpl.
 #
 # The returned path may not exist (the caller then warns about ephemeral
 # registration); it is never created here, since creating config.toml.tmpl on
@@ -738,15 +746,35 @@ function get_containerd_conf_template() {
 	local v2_tmpl="${dir}/config.toml.tmpl"
 	local v3_tmpl="${dir}/config-v3.toml.tmpl"
 
-	# config.toml.tmpl wins when present: the service then generates a
-	# version 2 config from it.
+	# Check the header k3s writes into the generated config first: it names
+	# the template the service applied. A version 3 config (or a config whose
+	# header points at config-v3.toml.tmpl) always uses config-v3.toml.tmpl,
+	# even when config.toml.tmpl is also present.
+	if grep -q "Use config-v3.toml.tmpl instead" "${host_containerd_conf_file}" 2>/dev/null; then
+		echo "${v3_tmpl}"
+		return
+	fi
+
+	# config-v3.toml.tmpl present: the service applies it. When
+	# config.toml.tmpl is also present it is ignored (verified on k3s
+	# v1.37.4, regardless of file creation order) -- including while the
+	# current config is still a version 2 config generated from
+	# config.toml.tmpl before config-v3.toml.tmpl appeared.
+	if [ -f "${v3_tmpl}" ]; then
+		echo "${v3_tmpl}"
+		return
+	fi
+
+	# Only config.toml.tmpl present: the service renders a version 2 config
+	# from it.
 	if [ -f "${v2_tmpl}" ]; then
 		echo "${v2_tmpl}"
 		return
 	fi
 
-	# Otherwise, a version 3 config (or a config whose header points at
-	# config-v3.toml.tmpl) uses the version 3 template.
+	# No templates: a version 3 config (or a config whose header mentions
+	# config-v3.toml.tmpl) uses the version 3 template path; default to the
+	# legacy template path.
 	local version
 	version=$(get_containerd_config_version)
 	if [ "${version}" == "3" ] ||
@@ -755,7 +783,6 @@ function get_containerd_conf_template() {
 		return
 	fi
 
-	# Default to the legacy template path (which may not exist).
 	echo "${v2_tmpl}"
 }
 
@@ -1831,7 +1858,7 @@ function main() {
 					# daemonset) and don't wait for a runtime handler that
 					# can't show up yet. Proceed to untaint as usual.
 					echo "WARNING: sysbox-runc runtime will be registered when the k3s/rke2 service is restarted" >&2
-					echo "WARNING: restart the k3s/rke2-agent service (or the node) to register the sysbox-runc runtime" >&2
+					echo "WARNING: restart the $(get_k8s_service_name) service (or the node) to register the sysbox-runc runtime" >&2
 					;;
 				*)
 					# The config was updated but containerd could not be
