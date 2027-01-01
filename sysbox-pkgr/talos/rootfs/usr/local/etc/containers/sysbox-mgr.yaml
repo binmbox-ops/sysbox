@@ -8,16 +8,23 @@
 # unlike the default container runner mode, which would give it a private pid
 # namespace. See README.md.
 #
-# No --subid-dir: on Talos the subuid/subgid allocation files are provided as
-# EtcFileConfig machine config documents (/etc/subuid and /etc/subgid, one
-# "sysbox:100000:65536" entry each) — Talos' /etc is managed by Talos itself,
-# and sysbox-mgr only reads these files (it writes them only when the content
-# does not match, which crash-loops the service — the first sign of a wrong
-# machine config). The --subid-dir flag remains in the daemon as a fallback for
-# non-Talos hosts, but is deliberately not used here. See README.md.
+# Subuid/subgid allocation files: /etc takes precedence, with a fallback.
+# The recommended setup provides /etc/subuid and /etc/subgid as EtcFileConfig
+# machine config documents (one "sysbox:100000:65536" entry each) -- Talos'
+# /etc is managed by Talos itself, and sysbox-mgr only reads those files (it
+# writes them only when the content does not match, which crash-loops the
+# service -- the first sign of a wrong machine config). When a cluster is
+# deployed *without* those EtcFileConfig documents, sysbox-mgr falls back to
+# --subid-dir below, creating the files on first run under /var (persistent
+# across reboots, gone on reinstall). The fallback location is deliberately
+# not /var/lib/sysbox: that is sysbox-mgr's lib dir and gets wiped on every
+# mgr start. See README.md.
 
 name: sysbox-mgr
 runnerMode: host
 container:
   entrypoint: /usr/local/bin/sysbox-mgr
+  args:
+    - --subid-dir
+    - /var/lib/sysbox-subid
 restart: always

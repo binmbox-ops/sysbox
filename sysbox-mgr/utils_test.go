@@ -287,6 +287,80 @@ sysbox:231072,65536`
 	}
 }
 
+func TestSubidFilePath(t *testing.T) {
+
+	etcDir := t.TempDir()
+	altDir := t.TempDir()
+
+	// Both files present in the etc dir: the etc paths take precedence even
+	// when an alternative dir is configured.
+	if err := ioutil.WriteFile(filepath.Join(etcDir, "subuid"), []byte(""), 0644); err != nil {
+		t.Fatalf("failed to create test file: %v", err)
+	}
+	if err := ioutil.WriteFile(filepath.Join(etcDir, "subgid"), []byte(""), 0644); err != nil {
+		t.Fatalf("failed to create test file: %v", err)
+	}
+
+	got, err := subidFilePath("subuid", etcDir, altDir)
+	if err != nil {
+		t.Fatalf("subidFilePath(): unexpected error: %v", err)
+	}
+	if want := filepath.Join(etcDir, "subuid"); got != want {
+		t.Errorf("subidFilePath(): got %s, want %s", got, want)
+	}
+
+	// File missing from the etc dir: fall back to the alternative dir, which
+	// gets created if needed.
+	missingDir := t.TempDir()
+	nonExistentAlt := filepath.Join(t.TempDir(), "subid-alt")
+
+	got, err = subidFilePath("subuid", missingDir, nonExistentAlt)
+	if err != nil {
+		t.Fatalf("subidFilePath(): unexpected error: %v", err)
+	}
+	if want := filepath.Join(nonExistentAlt, "subuid"); got != want {
+		t.Errorf("subidFilePath(): got %s, want %s", got, want)
+	}
+	if fi, err := os.Stat(nonExistentAlt); err != nil || !fi.IsDir() {
+		t.Errorf("subidFilePath(): alternative dir %s was not created: %v", nonExistentAlt, err)
+	}
+
+	// File missing from the etc dir and no (different) alternative dir
+	// configured: the etc path is returned (the file will be created there).
+	for _, subidDir := range []string{"", missingDir} {
+		got, err = subidFilePath("subgid", missingDir, subidDir)
+		if err != nil {
+			t.Fatalf("subidFilePath(): unexpected error: %v", err)
+		}
+		if want := filepath.Join(missingDir, "subgid"); got != want {
+			t.Errorf("subidFilePath(): got %s, want %s", got, want)
+		}
+	}
+
+	// Per-file fallback: with only one file present in the etc dir, the
+	// present one stays there while the missing one falls back.
+	mixedDir := t.TempDir()
+	if err := ioutil.WriteFile(filepath.Join(mixedDir, "subuid"), []byte(""), 0644); err != nil {
+		t.Fatalf("failed to create test file: %v", err)
+	}
+
+	got, err = subidFilePath("subuid", mixedDir, nonExistentAlt)
+	if err != nil {
+		t.Fatalf("subidFilePath(): unexpected error: %v", err)
+	}
+	if want := filepath.Join(mixedDir, "subuid"); got != want {
+		t.Errorf("subidFilePath(): got %s, want %s", got, want)
+	}
+
+	got, err = subidFilePath("subgid", mixedDir, nonExistentAlt)
+	if err != nil {
+		t.Fatalf("subidFilePath(): unexpected error: %v", err)
+	}
+	if want := filepath.Join(nonExistentAlt, "subgid"); got != want {
+		t.Errorf("subidFilePath(): got %s, want %s", got, want)
+	}
+}
+
 func testGetSubidLimitsHelper(fileData string, want []uint64) error {
 
 	f, err := ioutil.TempFile("", "testGetSubidLimits*")

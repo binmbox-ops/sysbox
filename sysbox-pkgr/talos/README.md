@@ -138,8 +138,8 @@ never add config files for these two services; only an `environment`-only
 document would be accepted, and the sysbox daemons read no environment
 settings.
 
-What the machine configuration *is* needed for is the kernel parameters and
-the subuid/subgid files below.
+What the machine configuration *is* needed for is the kernel parameters
+below, plus the (recommended) subuid/subgid files.
 
 ## Machine configuration
 
@@ -177,10 +177,10 @@ parameter that warning is expected and required. Do **not** set
 `kernel.unprivileged_userns_clone` — that is a Debian/Ubuntu kernel patch,
 the sysctl does not exist in Talos' mainline kernel.
 
-### EtcFileConfig — subuid/subgid allocation files
+### EtcFileConfig — subuid/subgid allocation files (recommended)
 
-The Talos spec of `sysbox-mgr` runs without `--subid-dir` and reads the
-default `/etc/subuid`/`/etc/subgid`. Talos manages `/etc`, so provide the
+The Talos spec of `sysbox-mgr` reads the subuid/subgid allocation files from
+`/etc` first. Talos manages `/etc`, so the recommended setup provides the
 files with `EtcFileConfig` documents (one `sysbox` entry of 65536 IDs; the
 start 100000 matches the daemon default because Talos has no
 `/etc/login.defs`):
@@ -202,9 +202,20 @@ contents: |
 ```
 
 `sysbox-mgr` only reads these files; if the content does not match what it
-expects (missing file, several `sysbox` entries, wrong size) it tries to
-rewrite `/etc/subuid` and crash-loops — that is the first sign of a wrong
-machine config.
+expects (several `sysbox` entries, wrong size) it tries to rewrite
+`/etc/subuid` and crash-loops — that is the first sign of a wrong machine
+config.
+
+The `EtcFileConfig` documents are optional, though: the service spec passes
+`--subid-dir /var/lib/sysbox-subid`, and the daemon falls back to that
+location **per file** whenever the `/etc` file is missing (e.g., a cluster
+deployed without the `EtcFileConfig` documents above). On first run the
+daemon then creates `/var/lib/sysbox-subid/subuid` and `subgid` with the
+`sysbox:100000:65536` allocation; `/var` survives reboots (the allocation is
+gone only on a reinstall, and is then re-created deterministically). When
+both setups are present, `/etc` always wins. The fallback location is
+deliberately not `/var/lib/sysbox`: that directory is sysbox-mgr's lib dir
+and is wiped on every mgr start.
 
 ### Kubernetes feature gates (older clusters only)
 
@@ -271,13 +282,15 @@ spec:
 
 ## Notes and troubleshooting
 
-* **subuid/subgid on read-only `/etc`.** Talos manages `/etc` (the daemon
-  cannot write there), so the allocation files are provided by `EtcFileConfig`
-  machine config documents — see
-  [EtcFileConfig](#etcfileconfig--subuidsubgid-allocation-files). The
-  daemon's `--subid-dir` flag (which relocates those files under the data
-  store) remains in the code as a fallback for non-Talos systems, but the
-  Talos service spec deliberately does not use it.
+* **subuid/subgid on Talos-managed `/etc`.** Talos manages `/etc` (the daemon
+  cannot write there), so the recommended setup provides the allocation files
+  via `EtcFileConfig` machine config documents — see
+  [EtcFileConfig](#etcfileconfig--subuidsubgid-allocation-files). When those
+  documents are absent, `sysbox-mgr` falls back to the `--subid-dir` location
+  (`/var/lib/sysbox-subid` in the Talos service spec), creating the files on
+  first run; `/etc` always takes precedence when both are present. Note the
+  fallback is per file: a file present in `/etc` is used even if the other one
+  falls back.
 * **No `shiftfs`.** Talos has no `shiftfs`; Sysbox falls back to ID-mapped
   mounts, which the Talos kernel supports. Nothing needs to be configured.
 * **`fusermount3` and the `fuse3` extension.** Both this extension and the
@@ -287,7 +300,8 @@ spec:
 * **Logs.** The daemons log to stderr, captured by the service runner; inspect
   them with `talosctl logs` for the node, or via the Kubernetes node logs.
 * **Boot-time crash-loop until `/var` is writable.** The daemons keep their
-  data under `/var` (`/var/lib/sysbox`, `/var/lib/sysboxfs`), but the extension
+  data under `/var` (`/var/lib/sysbox`, `/var/lib/sysboxfs`,
+  `/var/lib/sysbox-subid`), but the extension
   services can start before the EPHEMERAL `/var` partition is mounted
   read-write; the first attempts then fail with
   `mkdir /var/lib: read-only file system`. `restart: always` in the service

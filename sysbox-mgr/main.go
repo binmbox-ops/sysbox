@@ -101,7 +101,7 @@ func main() {
 		cli.StringFlag{
 			Name:  "subid-dir",
 			Value: "/etc",
-			Usage: "directory holding the sysbox subuid/subgid allocation files; override on hosts where /etc is not writable (e.g., Talos Linux) (default: \"/etc\")",
+			Usage: "directory holding the sysbox subuid/subgid allocation files that are missing from /etc (e.g., Talos Linux nodes deployed without EtcFileConfig); /etc takes precedence (default: \"/etc\")",
 		},
 		cli.BoolFlag{
 			Name:  "disable-shiftfs",

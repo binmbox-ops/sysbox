@@ -198,6 +198,40 @@ func configSubidRange(path string, size, min, max uint64) error {
 	return nil
 }
 
+// subidFilePath returns the path of the given subuid/subgid allocation file
+// ("subuid" or "subgid"). The path under etcDir (usually /etc) takes
+// precedence; if the file doesn't exist there and subidDir points to a
+// different location, the path under subidDir is used instead (the directory
+// is created as needed). Otherwise the etcDir path is returned, in which
+// case the file will be created there if it doesn't already exist.
+func subidFilePath(name, etcDir, subidDir string) (string, error) {
+
+	etcPath := filepath.Join(etcDir, name)
+
+	_, err := os.Stat(etcPath)
+	if err == nil {
+		return etcPath, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", fmt.Errorf("failed to stat %s: %v", etcPath, err)
+	}
+
+	// The file doesn't exist under etcDir: fall back to the alternative
+	// location, but only if a different one is configured.
+	if subidDir == "" || subidDir == etcDir {
+		return etcPath, nil
+	}
+
+	if err := os.MkdirAll(subidDir, 0700); err != nil {
+		return "", fmt.Errorf("failed to create subid dir %s: %v", subidDir, err)
+	}
+
+	altPath := filepath.Join(subidDir, name)
+	logrus.Infof("subid file %s not found, using %s instead", etcPath, altPath)
+
+	return altPath, nil
+}
+
 // getSubidLimits returns the subuid min, subuid max, subgid min, and subgid max limits
 // for the host (in that order)
 func getSubidLimits(file string) ([]uint64, error) {
@@ -258,20 +292,23 @@ func setupSubidAlloc(ctx *cli.Context) (intf.SubidAlloc, error) {
 	subGidMin := limits[2]
 	subGidMax := limits[3]
 
-	// The subuid(gid) allocation files live in /etc by default, but some
-	// hosts (e.g., Talos Linux) have a read-only /etc: allow relocating
-	// them via the --subid-dir option.
+	// The subuid(gid) allocation files live in /etc by default. On hosts
+	// where /etc is not writable or is ephemeral (e.g., Talos Linux nodes
+	// deployed without EtcFileConfig), the --subid-dir option relocates
+	// them: a file that doesn't exist in /etc is looked up (and created) in
+	// the --subid-dir location instead. /etc takes precedence per file, so
+	// hosts that already have the files in /etc are unaffected.
 	subidDir := ctx.GlobalString("subid-dir")
-	if subidDir == "" {
-		subidDir = "/etc"
+
+	subuidPath, err := subidFilePath("subuid", "/etc", subidDir)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := os.MkdirAll(subidDir, 0700); err != nil {
-		return nil, fmt.Errorf("failed to create subid dir %s: %v", subidDir, err)
+	subgidPath, err := subidFilePath("subgid", "/etc", subidDir)
+	if err != nil {
+		return nil, err
 	}
-
-	subuidPath := filepath.Join(subidDir, "subuid")
-	subgidPath := filepath.Join(subidDir, "subgid")
 
 	// configure the subuid(gid) range for "sysbox"
 	if err := configSubidRange(subuidPath, subidRangeSize, subUidMin, subUidMax); err != nil {
