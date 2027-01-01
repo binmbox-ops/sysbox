@@ -286,6 +286,20 @@ spec:
   installing both on the same node.
 * **Logs.** The daemons log to stderr, captured by the service runner; inspect
   them with `talosctl logs` for the node, or via the Kubernetes node logs.
+* **Boot-time crash-loop until `/var` is writable.** The daemons keep their
+  data under `/var` (`/var/lib/sysbox`, `/var/lib/sysboxfs`), but the extension
+  services can start before the EPHEMERAL `/var` partition is mounted
+  read-write; the first attempts then fail with
+  `mkdir /var/lib: read-only file system`. `restart: always` in the service
+  specs recovers them within seconds (observed on talos-dev: ~6 attempts, both
+  daemons `Ready` shortly after boot) — nothing to do, but don't mistake the
+  early `level=fatal` lines in `talosctl logs` for a broken deployment.
+* **Sysbox containers cannot share the host `network`/`uts` namespaces** —
+  `sysbox-runc` rejects such specs (`sysbox containers can't share namespaces
+  [uts network] with the host`), which is also why Kubernetes forbids
+  `hostNetwork` together with `hostUsers: false`. System container pods always
+  get their own network namespace, so a CNI is required for them to become
+  Ready.
 * **`iptables`.** `sysbox-runc` resolves the iptables tools from
   `/usr/sbin`, `/sbin` and then `$PATH`; Talos ships them in `/usr/bin`, which
   the `$PATH` fallback covers.
