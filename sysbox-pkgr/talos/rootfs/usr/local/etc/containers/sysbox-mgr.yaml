@@ -1,0 +1,20 @@
+# Talos extension service: sysbox-mgr.
+#
+# sysbox-mgr is the Sysbox manager daemon. It must run in the HOST pid
+# namespace: it acts on the pids of the containers sysbox-runc creates on the
+# host (seccomp notifications and pidfd_open(2) only resolve those pids in the
+# host pid namespace). `runnerMode: host` runs the entrypoint directly as a
+# host process (Talos >= v1.14.0), which gives it the host pid namespace --
+# unlike the default container runner mode, which would give it a private pid
+# namespace. See README.md.
+#
+# --subid-dir relocates the subuid/subgid allocation files out of the read-only
+# /etc into the writable /var (the sysbox data store lives there too).
+
+name: sysbox-mgr
+runnerMode: host
+container:
+  entrypoint: /usr/local/bin/sysbox-mgr
+  args:
+    - --subid-dir=/var/lib/sysbox
+restart: always

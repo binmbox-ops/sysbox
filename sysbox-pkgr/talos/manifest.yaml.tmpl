@@ -1,0 +1,13 @@
+version: v1alpha1
+metadata:
+  name: sysbox
+  version: "{{ .VERSION }}"
+  author: binmbox-ops
+  description: |
+    Sysbox system-container runtime. Provides the sysbox-runc OCI runtime
+    (registered as the "sysbox-runc" containerd CRI runtime handler) together
+    with the sysbox-mgr and sysbox-fs daemons, which run as Talos extension
+    services in host runner mode.
+  compatibility:
+    talos:
+      version: ">= v1.14.0"

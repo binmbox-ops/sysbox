@@ -1,0 +1,17 @@
+# Talos extension service: sysbox-fs.
+#
+# sysbox-fs is the Sysbox FUSE filesystem daemon. Like sysbox-mgr it must run
+# in the HOST pid namespace (it acts on container pids and on the host's
+# /dev/fuse), so it uses `runnerMode: host` (Talos >= v1.14.0).
+#
+# It mounts its per-container FUSE filesystem at the default mountpoint
+# /var/lib/sysboxfs (on the writable /var) by executing fusermount3, which this
+# extension ships (statically linked) at /usr/local/bin/fusermount3 -- a
+# directory already on Talos' default PATH. Logs go to stderr (default), which
+# the service runner captures.
+
+name: sysbox-fs
+runnerMode: host
+container:
+  entrypoint: /usr/local/bin/sysbox-fs
+restart: always

@@ -1,0 +1,9 @@
+# Rendered from manifest.yaml.tmpl by build-extension.sh.
+manifest.yaml
+
+# Staged runtime binaries (built by CI / make, never committed).
+rootfs/usr/local/bin/
+
+# build-helpers.sh scratch + output.
+_helpers-build/
+_helpers-out/

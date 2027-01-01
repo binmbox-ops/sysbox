@@ -1,0 +1,11 @@
+# Variables for the sysbox Talos system extension.
+#
+# VERSION is the only value rendered into manifest.yaml.tmpl. Its canonical
+# source is the repository's top-level VERSION file; build-extension.sh reads
+# the version from there (overridable with SYSBOX_VERSION) rather than from
+# this file, so the two cannot drift.
+#
+# This file is kept for reference and to mirror the variable conventions used
+# by siderolabs/extensions (where a sibling vars.yaml feeds the bldr build).
+
+VERSION: "{{ .SYSBOX_VERSION }}"

@@ -1,0 +1,16 @@
+# Register the Sysbox OCI runtime as a containerd CRI runtime handler named
+# "sysbox-runc".
+#
+# Files in /etc/cri/conf.d are merged into containerd's CRI configuration by
+# Talos. The handler is selected from a pod via a RuntimeClass whose `handler`
+# is `sysbox-runc` (see README.md).
+#
+# sysbox-runc is shipped by this extension at /usr/local/bin/sysbox-runc. The
+# cgroup driver stays at the containerd default (cgroupfs) because Talos does
+# not run systemd, so SystemdCgroup is deliberately left unset.
+
+[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.sysbox-runc]
+  runtime_type = "io.containerd.runc.v2"
+
+[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.sysbox-runc.options]
+  BinaryName = "/usr/local/bin/sysbox-runc"
