@@ -31,11 +31,12 @@ func GetEnvVarInfo(v string) (string, string, error) {
 	return tokens[0], tokens[1], nil
 }
 
-// CmdExists check if the given command is available on the host
+// CmdExists checks if the given command is available on the host.
+//
+// The lookup is done with exec.LookPath rather than by spawning a shell:
+// minimal hosts (e.g., Talos Linux) ship no /bin/sh, and a shell
+// round-trip per dependency is needlessly expensive.
 func CmdExists(name string) bool {
-	cmd := exec.Command("/bin/sh", "-c", "command -v "+name)
-	if err := cmd.Run(); err != nil {
-		return false
-	}
-	return true
+	_, err := exec.LookPath(name)
+	return err == nil
 }

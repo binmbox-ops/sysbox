@@ -26,7 +26,7 @@ func TestSysboxPidFile(t *testing.T) {
 
 	testDir, err := os.MkdirTemp("", "sysbox-mgr-test")
 	if err != nil {
-		t.Errorf(err.Error())
+		t.Errorf("MkdirTemp failed: %v", err)
 	}
 	defer os.RemoveAll(testDir)
 

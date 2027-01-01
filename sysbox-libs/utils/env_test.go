@@ -16,7 +16,11 @@
 
 package utils
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestGetEnvVarInfo(t *testing.T) {
 
@@ -36,5 +40,32 @@ func TestGetEnvVarInfo(t *testing.T) {
 
 	if _, _, err := GetEnvVarInfo("a=b=c"); err == nil {
 		t.Errorf("GetEnvVarInfo(%s) failed: expected error, got no error.", "a=b=c")
+	}
+}
+
+func TestCmdExists(t *testing.T) {
+	dir := t.TempDir()
+
+	bin := filepath.Join(dir, "sysbox-test-cmd-exists")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("failed to create test command: %v", err)
+	}
+
+	// A non-executable file must not be reported as available.
+	noexec := filepath.Join(dir, "sysbox-test-cmd-noexec")
+	if err := os.WriteFile(noexec, []byte("not a program\n"), 0o644); err != nil {
+		t.Fatalf("failed to create test file: %v", err)
+	}
+
+	t.Setenv("PATH", dir)
+
+	if !CmdExists("sysbox-test-cmd-exists") {
+		t.Errorf("CmdExists() failed: executable in PATH not found")
+	}
+	if CmdExists("sysbox-test-cmd-noexec") {
+		t.Errorf("CmdExists() failed: non-executable file reported as available")
+	}
+	if CmdExists("sysbox-test-cmd-absent") {
+		t.Errorf("CmdExists() failed: absent command reported as available")
 	}
 }
