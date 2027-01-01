@@ -324,6 +324,27 @@ func doDockerDnsSwitch(oldDns, newDns string) error {
 	return nil
 }
 
+// sysbox-runc: setRouteLocalnet enables routing of local-host addresses
+// (route_localnet=1) in the network namespace of the calling process, so
+// that packets make it to the Docker DNS (127.0.0.11:53) after the DNAT
+// performed by doDockerDnsSwitch().
+//
+// Net sysctls are selected by the writer's network namespace
+// (current->nsproxy->net_ns), not by the procfs path used to reach them:
+// this must be called from a process that has entered the container's netns
+// (the switchDockerDns helper does). Writing the sysctl through
+// /proc/<pid>/root from a process in the host's netns would enable the
+// host's sysctl while the container's stays off.
+func setRouteLocalnet() error {
+	const routeLocalnet = "/proc/sys/net/ipv4/conf/all/route_localnet"
+
+	if err := os.WriteFile(routeLocalnet, []byte("1"), 0644); err != nil {
+		return fmt.Errorf("failed to enable routing of local-host addresses: %w", err)
+	}
+
+	return nil
+}
+
 // sysbox-runc: Init performs container's rootfs initialization actions from
 // within specific container namespaces. By virtue of entering to an individual
 // namespace (e.g.  'mount' or 'network' ns), Init has true root-level access to
@@ -586,6 +607,27 @@ func (l *linuxRootfsInit) Init() error {
 
 		if err := doDockerDnsSwitch(oldDns, newDns); err != nil {
 			return newSystemErrorWithCausef(err, "Docker DNS switch from %s to %s", oldDns, newDns)
+		}
+
+		// Enable routing of local-host addresses so that packets make it
+		// to the Docker DNS (127.0.0.11:53) after the DNAT above. Net
+		// sysctls are selected by the writer's network namespace
+		// (current->nsproxy->net_ns), and this helper entered the
+		// container's netns, so this enables the container's sysctl --
+		// writing it through /proc/<pid>/root from the host's netns would
+		// enable the host's instead (see nestybox/sysbox review of #1063).
+		if err := setRouteLocalnet(); err != nil {
+			return newSystemErrorWithCause(err, "enabling route_localnet in the container's netns")
+		}
+
+	case writeDockerDnsResolvconf:
+		var roMount *configs.Mount
+		if l.reqs[0].Mount.Destination != "" {
+			roMount = &l.reqs[0].Mount
+		}
+
+		if err := doDockerDnsResolvconfWrite(l.reqs[0].OldDns, l.reqs[0].NewDns, roMount); err != nil {
+			return newSystemErrorWithCausef(err, "Docker DNS resolv.conf switch from %s to %s", l.reqs[0].OldDns, l.reqs[0].NewDns)
 		}
 
 	case overlay:

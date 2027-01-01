@@ -128,6 +128,25 @@ func TestGetDefaultRouteFromPath(t *testing.T) {
 		t.Errorf("getDefaultRouteFromPath = %q, want empty string", gw)
 	}
 
+	// Short or malformed lines must be skipped, not panic on the field
+	// indexing below.
+	malformed := dir + "/route_malformed"
+	if err := os.WriteFile(malformed, []byte("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"+
+		"eth0\t00000000\n"+
+		"eth0\t00000000\t010011AC\n"+
+		"\n"+
+		"eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	gw, err = getDefaultRouteFromPath(malformed)
+	if err != nil {
+		t.Fatalf("getDefaultRouteFromPath: unexpected error: %v", err)
+	}
+	if gw != "172.17.0.1" {
+		t.Errorf("getDefaultRouteFromPath = %q, want %q", gw, "172.17.0.1")
+	}
+
 	if _, err := getDefaultRouteFromPath(dir + "/nonexistent"); err == nil {
 		t.Error("getDefaultRouteFromPath: expected an error for a missing file, got nil")
 	}

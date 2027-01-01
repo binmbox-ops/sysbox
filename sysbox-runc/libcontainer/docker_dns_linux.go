@@ -8,6 +8,9 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/opencontainers/runc/libcontainer/configs"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -57,9 +60,11 @@ const (
 //   - the aliasing was already performed at create time (Docker <= 27), or
 //   - the container doesn't use the Docker embedded DNS resolver.
 //
-// All container-side files are accessed through /proc/<pid>/root (and
-// /proc/<pid>/net for the route table), which reflects the container's
-// mount and network namespaces without entering them.
+// The container's resolv.conf is inspected through /proc/<pid>/root (read
+// access from the host is enough for that); the updates themselves are
+// performed by helper processes that enter the container's namespaces (see
+// below), since both the iptables rules and the per-netns sysctls and
+// read-only bind mounts can't be manipulated from the host's namespaces.
 //
 // See Sysbox issue #1063.
 func (c *linuxContainer) SwitchDockerDnsAtStart() error {
@@ -119,7 +124,13 @@ func (c *linuxContainer) SwitchDockerDnsAtStart() error {
 	// Have a helper process enter the container's network namespace and
 	// rewrite the iptables rules to alias the Docker DNS to the gateway
 	// (same mechanism as the create-time switch; the container image may
-	// not have a compatible iptables package).
+	// not have a compatible iptables package). The same helper also enables
+	// route_localnet inside the container's netns (see rootfs_init_linux.go):
+	// net sysctls are selected by the writer's netns
+	// (current->nsproxy->net_ns), so writing them through
+	// /proc/<pid>/root from sysbox-runc -- which lives in the host's netns --
+	// would enable the sysctl on the host while the container keeps it off,
+	// and packets DNATed to 127.0.0.11 would not reach.
 	reqs := []opReq{
 		{
 			Op:     switchDockerDns,
@@ -139,26 +150,96 @@ func (c *linuxContainer) SwitchDockerDnsAtStart() error {
 		return iptErr
 	}
 
-	// Point the container's resolv.conf at the gateway.
-	oldData, err := os.ReadFile(resolvconf)
-	if err != nil {
-		return newSystemErrorWithCausef(err, "reading %s", resolvconf)
+	// Point the container's resolv.conf at the gateway. Docker bind-mounts
+	// resolv.conf into the container and it may be read-only (e.g., with a
+	// read-only rootfs), so the update is performed by a helper inside the
+	// container's mount namespace: it writes in place -- preserving the
+	// file's owner and permissions -- and briefly remounts the bind
+	// read-write (and flips it back) when needed, mirroring the create-time
+	// path.
+	var resolvconfMount *configs.Mount
+	for _, m := range c.config.Mounts {
+		if m.Destination == "/etc/resolv.conf" &&
+			m.Flags&unix.MS_RDONLY == unix.MS_RDONLY {
+			resolvconfMount = m
+			break
+		}
 	}
 
-	newData := strings.Replace(string(oldData), dockerDnsIP, defRoute, -1)
-	if err := os.WriteFile(resolvconf, []byte(newData), 0644); err != nil {
-		return newSystemErrorWithCausef(err, "writing %s", resolvconf)
+	dnsReq := opReq{
+		Op:     writeDockerDnsResolvconf,
+		OldDns: dockerDnsIP,
+		NewDns: defRoute,
 	}
-
-	// Enable routing of local-host addresses to ensure packets make it to
-	// the Docker DNS (127.0.0.11:53) after the DNAT above, same as the
-	// create-time switch. The container's procfs (through /proc/<pid>/root)
-	// is tagged with the container's network namespace, so this writes the
-	// container's per-netns sysctl, not the host's.
-	routeLocalnet := fmt.Sprintf("/proc/%d/root/proc/sys/net/ipv4/conf/all/route_localnet", pid)
-	if err := os.WriteFile(routeLocalnet, []byte("1"), 0644); err != nil {
-		return newSystemErrorWithCausef(err, "writing %s", routeLocalnet)
+	if resolvconfMount != nil {
+		dnsReq.Mount = *resolvconfMount
+	}
+	if err := c.handleOp(writeDockerDnsResolvconf, pid, []opReq{dnsReq}); err != nil {
+		return err
 	}
 
 	return nil
+}
+
+// doDockerDnsResolvconfWrite rewrites the container's resolv.conf to point
+// at the gateway instead of the Docker embedded DNS. It runs inside the
+// container's mount namespace (the helper entered it), so the bind mount's
+// read-only state is the one that applies. roMount, when non-nil, is the
+// read-only resolv.conf bind mount from the container config; it is briefly
+// remounted read-write, written, and flipped back to read-only.
+func doDockerDnsResolvconfWrite(oldDns, newDns string, roMount *configs.Mount) error {
+	return doDockerDnsResolvconfWriteAt("/etc/resolv.conf", oldDns, newDns, roMount)
+}
+
+// doDockerDnsResolvconfWriteAt is doDockerDnsResolvconfWrite with an
+// explicit path (for unit testing).
+func doDockerDnsResolvconfWriteAt(path, oldDns, newDns string, roMount *configs.Mount) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+
+	newData := strings.Replace(string(data), oldDns, newDns, -1)
+
+	err = writeFileInPlace(path, []byte(newData))
+	if err == nil {
+		return nil
+	}
+
+	// The file is on a read-only (or otherwise protected) bind mount:
+	// remount it read-write, write, and flip it back -- the same approach
+	// as the create-time path (see switchDockerDnsIP).
+	if roMount == nil || roMount.Destination == "" {
+		return err
+	}
+
+	if rerr := remountReadwrite(roMount); rerr != nil {
+		return err
+	}
+
+	err = writeFileInPlace(path, []byte(newData))
+	if err != nil {
+		_ = remountReadonly(roMount)
+		return err
+	}
+
+	if rerr := remountReadonly(roMount); rerr != nil {
+		return rerr
+	}
+
+	return nil
+}
+
+// writeFileInPlace truncates and rewrites an existing file in place, so
+// its owner, permissions and inode are preserved (unlike a
+// create-new-file-and-rename approach).
+func writeFileInPlace(name string, data []byte) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	_, err = f.Write(data)
+	return err
 }

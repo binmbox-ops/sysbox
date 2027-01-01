@@ -1572,15 +1572,19 @@ func getDefaultRouteFromPath(path string) (string, error) {
 			continue
 		}
 
-		// Skip if this is not a default route
+		// Skip if this is not a default route. Guard against short or
+		// malformed lines: the fields below are indexed unconditionally.
 		tokens := strings.Fields(scanner.Text())
+		if len(tokens) < 3 {
+			continue
+		}
+
 		destIP := tokens[1]
 		if destIP != "00000000" {
 			continue
 		}
 
 		// Gateway address is field 2
-		tokens = strings.Fields(scanner.Text())
 		hexIP := "0x" + tokens[2]
 
 		intIP, err := strconv.ParseInt(hexIP, 0, 64)
