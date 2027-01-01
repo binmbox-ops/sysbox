@@ -98,6 +98,11 @@ func main() {
 			Value: "/var/lib/sysbox",
 			Usage: "root directory for sysbox data store",
 		},
+		cli.StringFlag{
+			Name:  "subid-dir",
+			Value: "/etc",
+			Usage: "directory holding the sysbox subuid/subgid allocation files; override on hosts where /etc is not writable (e.g., Talos Linux) (default: \"/etc\")",
+		},
 		cli.BoolFlag{
 			Name:  "disable-shiftfs",
 			Usage: "Disables Sysbox's use of the kernel's shiftfs module (present in Ubuntu/Debian); files may show with nobody:nogroup ownership inside the container; meant for testing. (default = false)",

@@ -258,21 +258,36 @@ func setupSubidAlloc(ctx *cli.Context) (intf.SubidAlloc, error) {
 	subGidMin := limits[2]
 	subGidMax := limits[3]
 
+	// The subuid(gid) allocation files live in /etc by default, but some
+	// hosts (e.g., Talos Linux) have a read-only /etc: allow relocating
+	// them via the --subid-dir option.
+	subidDir := ctx.GlobalString("subid-dir")
+	if subidDir == "" {
+		subidDir = "/etc"
+	}
+
+	if err := os.MkdirAll(subidDir, 0700); err != nil {
+		return nil, fmt.Errorf("failed to create subid dir %s: %v", subidDir, err)
+	}
+
+	subuidPath := filepath.Join(subidDir, "subuid")
+	subgidPath := filepath.Join(subidDir, "subgid")
+
 	// configure the subuid(gid) range for "sysbox"
-	if err := configSubidRange("/etc/subuid", subidRangeSize, subUidMin, subUidMax); err != nil {
+	if err := configSubidRange(subuidPath, subidRangeSize, subUidMin, subUidMax); err != nil {
 		return nil, err
 	}
-	if err := configSubidRange("/etc/subgid", subidRangeSize, subGidMin, subGidMax); err != nil {
+	if err := configSubidRange(subgidPath, subidRangeSize, subGidMin, subGidMax); err != nil {
 		return nil, err
 	}
 
-	subuidSrc, err := os.Open("/etc/subuid")
+	subuidSrc, err := os.Open(subuidPath)
 	if err != nil {
 		return nil, err
 	}
 	defer subuidSrc.Close()
 
-	subgidSrc, err := os.Open("/etc/subgid")
+	subgidSrc, err := os.Open(subgidPath)
 	if err != nil {
 		return nil, err
 	}
