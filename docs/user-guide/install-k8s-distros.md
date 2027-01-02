@@ -3,6 +3,13 @@
 This document contains info on how to setup a Kubernetes cluster to install
 Sysbox. Each section covers a different Kubernetes distro.
 
+**NOTE**: Mentions of CRI-O in this document refer to the automatic CRI-O
+fallback of the sysbox-deploy-k8s installer, which is a legacy path. Per the
+[No Support for Patched Runtimes](k8s-installations.md#no-support-for-patched-runtimes)
+declaration it is not supported, verified or troubleshot; the supported mode
+is unpatched containerd v2.0.5+ (see the
+[Supported Kubernetes Installations matrix](k8s-installations.md)).
+
 ## Contents
 
 -   [Kubernetes (regular)](#kubernetes-regular)
