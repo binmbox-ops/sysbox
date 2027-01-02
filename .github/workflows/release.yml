@@ -19,10 +19,12 @@
 #
 # The k8s-image job additionally builds the sysbox-deploy-k8s daemonset image
 # (from the exact binaries the 'binaries' job built) and pushes it to
-# ghcr.io/binmbox-ops/sysbox-deploy-k8s on tag pushes. It can also run on
-# workflow_dispatch (branch builds without pushing by default; the
-# push_image input opts into pushing). On workflow_dispatch only the
-# binaries and k8s-image jobs run: the package/release jobs are tag-only.
+# ghcr.io/binmbox-ops/sysbox-deploy-k8s on tag pushes, with an SPDX SBOM and
+# SLSA provenance attestation attached in the registry, and scans it with
+# trivy (SARIF to the Security tab; findings are triaged, never auto-fixed).
+# It can also run on workflow_dispatch (branch builds without pushing by
+# default; the push_image input opts into pushing). On workflow_dispatch only
+# the binaries and k8s-image jobs run: the package/release jobs are tag-only.
 #
 # NOTE: nothing here pushes anywhere except creating the GitHub Release and
 # pushing the sysbox-deploy-k8s image; the package jobs run only when a
@@ -338,8 +340,13 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # The trivy image scan uploads SARIF to the Security tab (same
+      # convention as security.yml; findings never fail the build).
+      security-events: write
     env:
       K8S_IMAGE: ghcr.io/binmbox-ops/sysbox-deploy-k8s
+      # Same trivy pin as security.yml.
+      TRIVY_VERSION: '0.77.0'
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -397,14 +404,62 @@ jobs:
             [ -f "sysbox-pkgr/k8s/bin/crio/${v}/pinns" ] || { echo "missing pinns ${v}" >&2; exit 1; }
           done
 
-      - name: Build the sysbox-deploy-k8s image
-        run: |
-          set -eu
-          docker build -t "${K8S_IMAGE}:${IMAGE_TAG}" \
-            -f sysbox-pkgr/k8s/Dockerfile.sysbox-ce \
-            --build-arg sys_arch=amd64 \
-            --build-arg sysbox_version="${IMAGE_TAG}" \
-            sysbox-pkgr/k8s
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        if: github.event_name == 'push' || inputs.push_image
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push the sysbox-deploy-k8s image
+        # Publishing path: the image is pushed with an SPDX SBOM and a SLSA
+        # provenance attestation attached in the registry (viewable with
+        # 'gh attestation verify'). On tag pushes this also publishes
+        # 'latest' next to the versioned tag the manifests pin.
+        if: github.event_name == 'push' || inputs.push_image
+        uses: docker/build-push-action@v6
+        with:
+          context: sysbox-pkgr/k8s
+          file: sysbox-pkgr/k8s/Dockerfile.sysbox-ce
+          build-args: |
+            sys_arch=amd64
+            sysbox_version=${{ env.IMAGE_TAG }}
+          tags: |
+            ghcr.io/binmbox-ops/sysbox-deploy-k8s:${{ env.IMAGE_TAG }}
+            ghcr.io/binmbox-ops/sysbox-deploy-k8s:latest
+          push: true
+          sbom: true
+          provenance: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build the sysbox-deploy-k8s image (no push)
+        # workflow_dispatch build-only path: attestations require a registry
+        # push, so this variant only loads the image locally for the
+        # verify/scan steps.
+        if: github.event_name != 'push' && !inputs.push_image
+        uses: docker/build-push-action@v6
+        with:
+          context: sysbox-pkgr/k8s
+          file: sysbox-pkgr/k8s/Dockerfile.sysbox-ce
+          build-args: |
+            sys_arch=amd64
+            sysbox_version=${{ env.IMAGE_TAG }}
+          tags: ghcr.io/binmbox-ops/sysbox-deploy-k8s:${{ env.IMAGE_TAG }}
+          push: false
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pull the published image
+        # Verify and scan the exact artifact that landed in the registry,
+        # attestation manifest included.
+        if: github.event_name == 'push' || inputs.push_image
+        run: docker pull "${K8S_IMAGE}:${IMAGE_TAG}"
 
       - name: Verify the image
         # The image must carry exactly the release binaries, the deploy
@@ -435,23 +490,41 @@ jobs:
             echo "image verification ok (SYSBOX_VERSION=${SYSBOX_VERSION})"
           '
 
-      - name: Log in to ghcr.io
-        if: github.event_name == 'push' || inputs.push_image
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      - name: Push the image
-        if: github.event_name == 'push' || inputs.push_image
+      - name: Trivy image scan (HIGH/CRITICAL)
+        # Owner directive: scan, report, triage before fixing -- the scan
+        # never fails the build (same rule as security.yml). Scanning the
+        # docker-saved tarball keeps this independent of ghcr package
+        # visibility, which is private until the first publish is flipped.
         run: |
           set -eu
-          # On tag pushes publish the versioned tag (the manifests pin it)
-          # plus 'latest'.
-          docker tag "${K8S_IMAGE}:${IMAGE_TAG}" "${K8S_IMAGE}:latest"
-          docker push "${K8S_IMAGE}:${IMAGE_TAG}"
-          docker push "${K8S_IMAGE}:latest"
+          docker save -o trivy-image.tar "${K8S_IMAGE}:${IMAGE_TAG}"
+          docker run --rm -v "${PWD}:/work" -w /work \
+            "aquasec/trivy:${TRIVY_VERSION}" image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 0 \
+            --format sarif \
+            --output /work/trivy-k8s-image.sarif \
+            --input trivy-image.tar
+          docker run --rm -v "${PWD}:/work" -w /work \
+            "aquasec/trivy:${TRIVY_VERSION}" image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 0 \
+            --format table \
+            --input trivy-image.tar | tee trivy-k8s-image.txt
+          {
+            echo "### trivy image scan (${K8S_IMAGE}:${IMAGE_TAG})"
+            echo '```'
+            cat trivy-k8s-image.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload trivy SARIF (image)
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-k8s-image.sarif
+          category: trivy-image-k8s-deploy
 
   release:
     name: GitHub Release
