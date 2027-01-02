@@ -275,14 +275,6 @@ containers likewise stop getting these sysctls injected (binding ports below
 1024 requires `CAP_NET_BIND_SERVICE` again, and `ping` requires `CAP_NET_RAW`).
 Prefer `hostUsers: false` when possible.
 
-### Talos
-
-The Sysbox system extension shipped for Talos includes a compatibility part
-file (`15-sysbox-no-unpriv-ports`) that sets `enable_unprivileged_ports` and
-`enable_unprivileged_icmp` to `false`, so Sysbox pods start out of the box on
-Talos nodes. Note the node-wide trade-off described above. `hostUsers: false`
-remains the recommended mode for Sysbox pods on Talos as well.
-
 ## Sysbox health status
 
 ```console
