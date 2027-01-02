@@ -10,12 +10,21 @@
 # docker build -t nestybox/sysbox-deploy-k8s .
 #
 
-# Note: we use a centos base image because it carries a systemctl that can
-# communicate with the host's systemd via dbus. This does not work when using a
-# ubuntu + systemd image (systemctl can't not connect to the host's dbus, even
-# though the host's dbus socket was mounted into the container).
+# Note: any base image carrying a systemctl works, provided the pod shares the
+# host's PID namespace (hostPID: true in the k8s manifests) and exports
+# SYSTEMD_IGNORE_CHROOT=1. Modern systemctl (systemd >= v220) connects directly
+# to the host's /run/systemd/private socket when running as root, and rejects
+# the connection unless the peer credentials look sane: the kernel reports the
+# peer PID as 0 in SO_PEERCRED when the peer (the host's systemd) lives outside
+# the caller's PID namespace, and systemd's getpeercred() wrapper turns that
+# into -ENODATA ("Failed to connect to bus: No data available"). With hostPID
+# the peer PID is visible and every systemctl verb works; SYSTEMD_IGNORE_CHROOT
+# =1 keeps systemctl from deciding it is "in a chroot" (with hostPID its
+# /proc/1/root differs from /) and silently skipping legacy verbs like
+# daemon-reload. The old centos7 base worked without hostPID only because
+# systemd 219 predates the getpeercred() PID check; CentOS 7 is EOL.
 
-FROM ghcr.io/nestybox/centos7/systemd:latest@sha256:5c9ddf5778bfb6bb737a6bf4547bae97413e8a2a4968652936f43ad340c48b08
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ARG sys_arch
 ENV SYS_ARCH=${sys_arch}
@@ -30,12 +39,14 @@ ARG CRIO_V1_33_TAR="cri-o.${SYS_ARCH}.v1.33.0.tar.gz"
 ARG CRIO_V1_34_TAR="cri-o.${SYS_ARCH}.v1.34.0.tar.gz"
 ARG CRIO_V1_35_TAR="cri-o.${SYS_ARCH}.v1.35.0.tar.gz"
 
-RUN sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-* \
-    && sed -i 's|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' /etc/yum.repos.d/CentOS-*
-
-RUN yum install -y curl wget git bc which epel-release \
-    && yum install -y jq \
-    && yum clean all
+# systemctl (from the systemd package) is what talks to the host's systemd;
+# procps provides sysctl, which the deploy script uses for host sysctls.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl wget git bc jq \
+        systemd procps \
+    && rm -rf /var/lib/apt/lists/*
 
 # Pinned kubectl (the script only issues basic node/pod calls, which are
 # API-stable; v1.35 sits inside the v1.32-v1.37 support window of the deploy

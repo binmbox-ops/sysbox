@@ -54,6 +54,13 @@ spec:
           sysbox-install: "yes"
     spec:
       serviceAccountName: sysbox-label-node
+      # Share the host PID namespace: modern systemctl (systemd >= v220)
+      # refuses the host's /run/systemd/private socket when the peer PID is
+      # hidden by a private PID namespace (SO_PEERCRED reports pid 0, which
+      # systemd's getpeercred() rejects with -ENODATA: "Failed to connect to
+      # bus: No data available"). With hostPID the peer PID is visible and
+      # every systemctl verb works against the host.
+      hostPID: true
       nodeSelector:
         sysbox-install: "yes"
       tolerations:
@@ -81,6 +88,11 @@ spec:
             configMapKeyRef:
               name: sysbox-operational-attributes
               key: SYSBOX_FS_CONFIG
+        # With hostPID, /proc/1/root differs from /, so systemctl would decide
+        # it is "in a chroot" and silently skip legacy verbs (daemon-reload).
+        # This documented systemd escape hatch keeps them working.
+        - name: SYSTEMD_IGNORE_CHROOT
+          value: "1"
         securityContext:
           privileged: true
         volumeMounts:
