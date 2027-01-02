@@ -33,7 +33,7 @@ logs for the sysbox-deploy-k8s pod (there is one such pod for each K8s worker
 node where sysbox is installed). The logs should ideally look like this:
 
 ```console
-Detected Kubernetes version v1.32.10 (container runtime: containerd://2.0.5)
+Detected Kubernetes version v1.32 (container runtime: containerd://2.0.5)
 Adding K8s taint "sysbox-runtime=not-running:NoSchedule" to node ...
 node/gke-cluster-3-default-pool-766039d3-68mw tainted
 Adding K8s label "sysbox-runtime=installing" to node
@@ -62,7 +62,7 @@ Adding K8s label "sysbox-runtime=running" to node
 node/gke-cluster-3-default-pool-766039d3-68mw labeled
 Removing K8s taint "sysbox-runtime=not-running:NoSchedule" from node ...
 The k8s runtime on this node is containerd + Sysbox.
-Sysbox CE installation completed (version 0.7.7).
+Sysbox installation completed (version 0.7.7-0).
 Done.
 ```
 
