@@ -37,7 +37,6 @@ sysbox_version=$(echo "$SYSBOX_VERSION" | sed '/-[0-9]/!s/.*/&-0/')
 
 # The daemonset Dockerfile places sysbox artifacts here
 sysbox_artifacts="/opt/sysbox"
-crio_artifacts="/opt/crio-deploy"
 
 # The daemonset spec will set up these mounts.
 host_systemd="/mnt/host/lib/systemd/system"
@@ -47,8 +46,6 @@ host_lib_mod="/mnt/host/usr/lib/modules-load.d"
 host_local_bin="/mnt/host/usr/local/bin"
 host_etc="/mnt/host/etc"
 host_os_release="/mnt/host/os-release"
-host_crio_conf_file="${host_etc}/crio/crio.conf"
-host_crio_conf_file_backup="${host_crio_conf_file}.orig"
 # The host's containerd config file. Resolved at runtime by
 # set_host_containerd_conf_file(), since the location differs on RKE2
 # (issue #1000).
@@ -74,8 +71,8 @@ subid_alloc_min_start=100000
 subid_alloc_min_range=268435456
 subid_alloc_max_end=4294967295
 
-# We use CRI-O's default user "containers" for the sub-id range (rather than
-# user "sysbox").
+# Historical note: we use the user "containers" (CRI-O's default user) for the
+# sub-id range rather than user "sysbox".
 subid_user="containers"
 subid_def_file="${host_etc}/login.defs"
 subuid_file="${host_etc}/subuid"
@@ -95,183 +92,11 @@ sys_arch=""
 # Installation flags
 do_sysbox_install="true"
 do_sysbox_update="false"
-do_crio_install="false"  # only set to true if containerd does not support user-namespaces with alternative runtimes.
-do_kubelet_use_crio="false"
 sysbox_install_in_progress="false"
 # Set to true once containerd has been configured for the sysbox-runc
 # runtime, so that the install flow can verify the runtime handler shows
 # up at the kubelet before untainting the node (issue #1068).
 sysbox_containerd_runtime="false"
-
-#
-# CRI-O Installation Functions
-#
-
-function deploy_crio_installer_service() {
-	echo "Deploying CRI-O installer agent on the host ($k8s_version) ..."
-
-	cp ${crio_artifacts}/bin/${k8s_version}/cri-o.${sys_arch}.tar.gz ${host_local_bin}/cri-o.${sys_arch}.tar.gz
-	cp ${crio_artifacts}/bin/${k8s_version}/crio-patched ${host_local_bin}/crio-patched
-	cp ${crio_artifacts}/bin/${k8s_version}/pinns-patched ${host_local_bin}/pinns-patched
-
-	cp ${crio_artifacts}/scripts/crio-installer.sh ${host_local_bin}/crio-installer.sh
-	cp ${crio_artifacts}/scripts/crio-extractor.sh ${host_local_bin}/crio-extractor.sh
-	cp ${crio_artifacts}/systemd/crio-installer.service ${host_systemd}/crio-installer.service
-
-	mkdir -p ${host_var_lib_sysbox_deploy_k8s}
-	cp ${crio_artifacts}/config/etc_cni_net.d_200-loopback.conf ${host_var_lib_sysbox_deploy_k8s}/etc_cni_net.d_200-loopback.conf
-	cp ${crio_artifacts}/config/etc_containers_registries.conf.d_000-shortnames.conf ${host_var_lib_sysbox_deploy_k8s}/etc_containers_registries.conf.d_000-shortnames.conf
-	cp ${crio_artifacts}/config/etc_containers_storage.conf ${host_var_lib_sysbox_deploy_k8s}/etc_containers_storage.conf
-	cp ${crio_artifacts}/config/etc_containers_registries.conf ${host_var_lib_sysbox_deploy_k8s}/etc_containers_registries.conf
-	cp ${crio_artifacts}/config/etc_containers_registries.d_default.yaml ${host_var_lib_sysbox_deploy_k8s}/etc_containers_registries.d_default.yaml
-	cp ${crio_artifacts}/config/etc_containers_policy.json ${host_var_lib_sysbox_deploy_k8s}/etc_containers_policy.json
-
-	systemctl daemon-reload
-	echo "Running CRI-O installer agent on the host (may take several seconds) ..."
-	systemctl restart crio-installer.service
-}
-
-function remove_crio_installer_service() {
-	echo "Removing CRI-O installer agent from the host ..."
-	systemctl stop crio-installer.service
-	systemctl disable crio-installer.service
-	rm -f ${host_local_bin}/crio-installer.sh
-	rm -f ${host_local_bin}/crio-extractor.sh
-	rm -f ${host_systemd}/crio-installer.service
-
-	systemctl daemon-reload
-}
-
-function deploy_crio_removal_service() {
-	echo "Deploying CRI-O uninstaller ..."
-	cp ${crio_artifacts}/scripts/crio-removal.sh ${host_local_bin}/crio-removal.sh
-	cp ${crio_artifacts}/scripts/crio-extractor.sh ${host_local_bin}/crio-extractor.sh
-	cp ${crio_artifacts}/systemd/crio-removal.service ${host_systemd}/crio-removal.service
-
-	systemctl daemon-reload
-	systemctl restart crio-removal.service
-}
-
-function remove_crio_removal_service() {
-	echo "Removing the CRI-O uninstaller ..."
-	systemctl stop crio-removal.service
-	systemctl disable crio-removal.service
-	rm -f ${host_local_bin}/crio-removal.sh
-	rm -f ${host_local_bin}/crio-extractor.sh
-	rm -f ${host_systemd}/crio-removal.service
-
-	systemctl daemon-reload
-}
-
-function deploy_kubelet_config_service() {
-	echo "Deploying Kubelet config agent on the host ..."
-	mkdir -p ${host_var_lib_sysbox_deploy_k8s}
-	cp ${crio_artifacts}/scripts/kubelet-config-helper.sh ${host_local_bin}/kubelet-config-helper.sh
-	cp ${crio_artifacts}/systemd/kubelet-config-helper.service ${host_systemd}/kubelet-config-helper.service
-	cp ${crio_artifacts}/config/crio-kubelet-options ${host_var_lib_sysbox_deploy_k8s}/crio-kubelet-options
-
-	cp /usr/local/bin/crictl ${host_local_bin}/sysbox-deploy-k8s-crictl
-
-	echo "Running Kubelet config agent on the host (will restart Kubelet and temporary bring down all pods on this node for ~1 min) ..."
-	systemctl daemon-reload
-	systemctl restart kubelet-config-helper.service
-}
-
-function remove_kubelet_config_service() {
-	echo "Stopping the Kubelet config agent on the host ..."
-	systemctl stop kubelet-config-helper.service
-	systemctl disable kubelet-config-helper.service
-
-	echo "Removing Kubelet config agent from the host ..."
-	rm -f ${host_local_bin}/kubelet-config-helper.sh
-	rm -f ${host_systemd}/kubelet-config-helper.service
-	rm -f ${host_local_bin}/sysbox-deploy-k8s-crictl
-	systemctl daemon-reload
-}
-
-function deploy_kubelet_unconfig_service() {
-	echo "Deploying Kubelet unconfig agent on the host ..."
-
-	cp ${crio_artifacts}/scripts/kubelet-unconfig-helper.sh ${host_local_bin}/kubelet-unconfig-helper.sh
-	cp ${crio_artifacts}/systemd/kubelet-unconfig-helper.service ${host_systemd}/kubelet-unconfig-helper.service
-	cp /usr/local/bin/crictl ${host_local_bin}/sysbox-deploy-k8s-crictl
-
-	echo "Running Kubelet unconfig agent on the host (will restart Kubelet and temporary bring down all pods on this node for ~1 min) ..."
-	systemctl daemon-reload
-	systemctl restart kubelet-unconfig-helper.service
-}
-
-function remove_kubelet_unconfig_service() {
-	echo "Stopping the Kubelet unconfig agent on the host ..."
-	systemctl stop kubelet-unconfig-helper.service
-	systemctl disable kubelet-unconfig-helper.service
-
-	echo "Removing Kubelet unconfig agent from the host ..."
-	rm -f ${host_local_bin}/kubelet-unconfig-helper.sh
-	rm -f ${host_systemd}/kubelet-unconfig-helper.service
-	rm -f ${host_local_bin}/sysbox-deploy-k8s-crictl
-	systemctl daemon-reload
-}
-
-function config_crio() {
-	echo "Configuring CRI-O ..."
-
-	touch ${host_crio_conf_file}
-	if [ ! -f ${host_crio_conf_file_backup} ]; then
-		cp ${host_crio_conf_file} ${host_crio_conf_file_backup}
-	fi
-
-	# Disable selinux for now.
-	dasel put bool -f ${host_crio_conf_file} -p toml -m "crio.runtime.selinux" false
-
-	# Add user "containers" to the /etc/subuid and /etc/subgid files
-	get_subid_limits
-	config_subid_range "$subuid_file" "$subid_alloc_min_range" "$subuid_min" "$subuid_max"
-	config_subid_range "$subgid_file" "$subid_alloc_min_range" "$subgid_min" "$subgid_max"
-
-	# Set capabilities to match default caps in containerd/docker
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "CHOWN"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "DAC_OVERRIDE"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "FSETID"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "FOWNER"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "SETUID"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "SETGID"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "SETPCAP"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "SETFCAP"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "NET_BIND_SERVICE"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "KILL"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "AUDIT_WRITE"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "NET_RAW"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "SYS_CHROOT"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.runtime.default_capabilities.[]' "MKNOD"
-
-	# Set the default runtime to crio-runc.
-	dasel put string -f ${host_crio_conf_file} -p toml -m "crio.runtime.default_runtime" "crio-runc"
-
-	# Add crio-runc runtime and its monitor-path.
-	dasel put object -f "${host_crio_conf_file}" -p toml -t string -t string -t string "crio.runtime.runtimes.crio-runc" \
-		"runtime_path=/usr/local/bin/crio-runc" "runtime_type=oci" "monitor_path=/usr/local/bin/crio-conmon"
-
-	# Create 'crio.image' table (required for 'pause_image' settings).
-	dasel put document -f ${host_crio_conf_file} -p toml -m '.crio.image'
-
-	# Create 'crio.network' table (required for 'network_dir' settings).
-	dasel put document -f ${host_crio_conf_file} -p toml -m '.crio.network'
-
-	# CRI-O puts a default limit of 1024 processes per pod; this is too small for
-	# Sysbox pods, since these run sometimes complex software such as Docker,
-	# K8s, etc. Thus we increase this to 16K processes per pod. Since the max
-	# limit for Linux is 4M (see /proc/sys/kernel/pid_max), this allows up to
-	# ~256 Sysbox containers each consuming 16K processes on a given host. It
-	# also constraints a malicious container executing a fork bomb to 16K
-	# processes, well below the kernel's max pid limit.
-	dasel put int -f ${host_crio_conf_file} -p toml -m "crio.runtime.pids_limit" 16384
-}
-
-function restart_crio() {
-	echo "Restarting CRI-O ..."
-	systemctl restart crio
-}
 
 #
 # Sysbox Installation Functions
@@ -639,41 +464,6 @@ function config_subid_range() {
 	fi
 }
 
-function config_crio_for_sysbox() {
-	echo "Adding Sysbox to CRI-O config ..."
-
-	if [ ! -f ${host_crio_conf_file_backup} ]; then
-		cp ${host_crio_conf_file} ${host_crio_conf_file_backup}
-	fi
-
-	# overlayfs with metacopy=on improves startup time of CRI-O rootless containers significantly
-	if ! dasel -n get string -f "${host_crio_conf_file}" -p toml -s 'crio.storage_option' | grep -q "metacopy=on"; then
-		dasel put string -f "${host_crio_conf_file}" -p toml -m 'crio.storage_driver' "overlay"
-		dasel put string -f "${host_crio_conf_file}" -p toml -m 'crio.storage_option.[]' "overlay.mountopt=metacopy=on"
-	fi
-
-	# Add sysbox-runc and its monitoring-path.
-	dasel put object -f "${host_crio_conf_file}" -p toml -t string -t string -t string "crio.runtime.runtimes.sysbox-runc" \
-		"runtime_path=/usr/bin/sysbox-runc" "runtime_type=oci" "monitor_path=/usr/local/bin/crio-conmon"
-
-	# Add sysbox-runc's allowed annotations.
-	dasel put string -f "${host_crio_conf_file}" -p toml "crio.runtime.runtimes.sysbox-runc.allowed_annotations.[0]" \
-		"io.kubernetes.cri-o.userns-mode"
-
-	# In Flatcar's case we must further adjust crio config.
-	if host_flatcar_distro; then
-		sed -i 's@/usr/bin/sysbox-runc@/opt/bin/sysbox-runc@' ${host_crio_conf_file}
-	fi
-}
-
-function unconfig_crio_for_sysbox() {
-	echo "Removing Sysbox from CRI-O config ..."
-
-	# Note: dasel does not yet have a proper delete command, so we need the "sed" below.
-	dasel put document -f "${host_crio_conf_file}" -p toml '.crio.runtime.runtimes.sysbox-runc' ''
-	sed -i "s/\[crio.runtime.runtimes.sysbox-runc\]//g" "${host_crio_conf_file}"
-}
-
 #
 # Containerd Configuration Functions
 #
@@ -772,12 +562,12 @@ function get_containerd_conf_template() {
 		return
 	fi
 
-	# No templates: a version 3 config (or a config whose header mentions
+	# No templates: a version 3+ config (or a config whose header mentions
 	# config-v3.toml.tmpl) uses the version 3 template path; default to the
 	# legacy template path.
 	local version
 	version=$(get_containerd_config_version)
-	if [ "${version}" == "3" ] ||
+	if [ "${version}" -ge 3 ] ||
 		grep -q "config-v3.toml.tmpl" "${host_containerd_conf_file}" 2>/dev/null; then
 		echo "${v3_tmpl}"
 		return
@@ -1046,14 +836,15 @@ function config_containerd_for_sysbox() {
 	fi
 
 	# Determine the config version: containerd 2.x defaults to config
-	# version 3, which moved the CRI runtimes to a different config section
-	# (issue #1068).
+	# version 3 (and containerd 2.3+/2.4 to version 4), which moved the CRI
+	# runtimes to a different config section (issue #1068). The CRI section
+	# is the same for config versions 3 and above.
 	local config_version
 	config_version=$(get_containerd_config_version)
 
 	# The CRI plugin config section containerd reads for this version.
 	local cri_prefix
-	if [ "${config_version}" == "3" ]; then
+	if [ "${config_version}" -ge 3 ]; then
 		cri_prefix="plugins.io\.containerd\.cri\.v1\.runtime"
 	else
 		cri_prefix="plugins.io\.containerd\.grpc\.v1\.cri"
@@ -1096,9 +887,9 @@ function config_containerd_for_sysbox() {
 			-v "${systemd_cgroup}"
 	fi
 
-	# On a version 3 config, drop a stale sysbox-runc entry left in the
+	# On a version 3+ config, drop a stale sysbox-runc entry left in the
 	# version 2 section by an earlier installer version (issue #1068).
-	if [ "${config_version}" == "3" ]; then
+	if [ "${config_version}" -ge 3 ]; then
 		remove_containerd_sysbox_runc_v2_section
 	fi
 
@@ -1521,33 +1312,19 @@ function is_containerd_with_userns() {
 }
 
 function runtime_precheck() {
-	do_crio_install="false"
-	do_kubelet_use_crio="false"
-
-	# env var SYSBOX_USE_CRIO=true|yes forces CRI-O installation
-	# (may be set via ConfigMap for testing purposes).
-	if [[ "${SYSBOX_USE_CRIO:-}" =~ ^([Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])$ ]]; then
-		if ! systemctl is-active --quiet crio; then
-			do_crio_install="true"
-			do_kubelet_use_crio="true"
-			echo "Will install CRI-O as container runtime for Sysbox (SYSBOX_USE_CRIO=${SYSBOX_USE_CRIO})."
-		fi
-
-	elif is_containerd_with_userns; then
-		echo "Will use containerd as the container runtime for Sysbox (containerd version supports user-namespaces)."
-
-	else
-		if ! systemctl is-active --quiet crio; then
-			do_crio_install="true"
-			do_kubelet_use_crio="true"
-			echo "Will install CRI-O as container runtime for Sysbox (containerd version does NOT support user-namespaces)."
-		fi
+	# Sysbox requires containerd with user-namespace support. The patched
+	# CRI-O fallback that older installers used on clusters without it was
+	# removed in 0.7.7: fail explicitly instead.
+	if ! is_containerd_with_userns; then
+		die "Sysbox requires containerd v2.0.5+ with user-namespace support (hostUsers: false); the patched CRI-O fallback was removed in 0.7.7. Upgrade containerd or use a supported Kubernetes installation -- see docs/user-guide/k8s-installations.md"
 	fi
+
+	echo "Will use containerd as the container runtime for Sysbox (containerd version supports user-namespaces)."
 }
 
 function install_precheck() {
 
-	# check if we need to install CRI-O or not
+	# check that the container runtime supports user-namespaces
 	runtime_precheck
 
 	if systemctl is-active --quiet sysbox; then
@@ -1672,17 +1449,6 @@ function do_distro_adjustments() {
 	# Ensure that required folders are already present.
 	mkdir -p ${host_bin} ${host_local_bin} ${host_systemd} ${host_sysctl} ${host_lib_mod}
 
-	# Adjust crio helper scripts and services.
-	sed -i 's@/usr/local/bin/crio@/opt/local/bin/crio@g' ${crio_artifacts}/systemd/crio-installer.service
-	sed -i '/Type=oneshot/a Environment=PATH=/opt/local/bin:/sbin:/bin:/usr/sbin:/usr/bin' ${crio_artifacts}/systemd/crio-removal.service
-	sed -i 's@/usr/local/bin/crio@/opt/local/bin/crio@g' ${crio_artifacts}/systemd/crio-removal.service
-
-	# Adjust kubelet helper scripts and services.
-	sed -i '/^ExecStart=/ s@/usr/local/bin@/opt/local/bin@' ${crio_artifacts}/systemd/kubelet-config-helper.service
-	sed -i '/^ExecStart=/ s@/usr/local/bin@/opt/local/bin@' ${crio_artifacts}/systemd/kubelet-unconfig-helper.service
-	sed -i '/^crictl_bin/ s@/usr/local/bin@/opt/local/bin@' ${crio_artifacts}/scripts/kubelet-config-helper.sh
-	sed -i '/^crictl_bin/ s@/usr/local/bin@/opt/local/bin@' ${crio_artifacts}/scripts/kubelet-unconfig-helper.sh
-
 	# Adjust sysbox helper scripts and services.
 	sed -i '/Type=notify/a Environment=PATH=/opt/bin:/sbin:/bin:/usr/sbin:/usr/bin' ${sysbox_artifacts}/systemd/sysbox-mgr.service
 	sed -i '/^ExecStart=/ s@/usr/bin/sysbox-mgr@/opt/bin/sysbox-mgr@' ${sysbox_artifacts}/systemd/sysbox-mgr.service
@@ -1694,30 +1460,6 @@ function do_distro_adjustments() {
 
 	# Sysctl adjustments.
 	sed -i '/^kernel.unprivileged_userns_clone/ s/^#*/# /' ${sysbox_artifacts}/systemd/99-sysbox-sysctl.conf
-}
-
-# determines if running on a GKE cluster by checking metadata endpoint
-function check_is_gke() {
-	# GKE nodes will respond with an HTTP 200 for this URL and Metadata-Flavor header.
-	# Other clouds, URLs, etc. will throw a 404 error. If curl cannot connect the code will be 000.
-	is_cluster=$(curl -s -o /dev/null \
-	 		-w "%{http_code}" \
-	   		--connect-timeout 1 \
-	     		-H "Metadata-Flavor: Google" \
-	       		169.254.169.254/computeMetadata/v1/instance/attributes/cluster-name)
-	if [ $is_cluster -ne 200 ]; then
-		false
-		return
-	fi
-	true
-}
-
-# Fixes an issue with crio network bridge on GKE not working.
-# Also adds correct path to k8s binaries on GKE nodes in /home/kubernetes/bin
-function config_crio_for_gke() {
-	rm -rf ${host_etc}/cni/net.d/100-crio-bridge.conf
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.network.plugin_dirs.[]' "/opt/cni/bin/"
-	dasel put string -f ${host_crio_conf_file} -p toml -m 'crio.network.plugin_dirs.[]' "/home/kubernetes/bin"
 }
 
 # Delete all sysbox pods in the node to ensure that the newly installed/updated sysbox runtime
@@ -1775,13 +1517,11 @@ function main() {
 	k8s_runtime=$(get_container_runtime)
 	if [[ $k8s_runtime == "" ]]; then
 		die "Failed to detect K8s node runtime."
-	elif [ "$k8s_runtime" == "cri-o" ]; then
-		k8s_runtime="crio"
 	fi
 
 	k8s_taints=${SYSBOX_TAINT:-"sysbox-runtime=not-running:NoSchedule"}
 
-	echo "Detected Kubernetes version $k8s_version"
+	echo "Detected Kubernetes version $k8s_version (container runtime: $k8s_runtime)"
 
 	local edition_tag=${1:-}
 	if [ -z "$edition_tag" ]; then
@@ -1801,8 +1541,6 @@ function main() {
 	# Perform distro-specific adjustments.
 	do_distro_adjustments
 
-	local crio_restart_pending=false
-
 	case "$action" in
 	install)
 		mkdir -p ${host_var_lib_sysbox_deploy_k8s}
@@ -1811,92 +1549,43 @@ function main() {
 		# Prevent new pods being scheduled till sysbox installation/update is completed.
 		add_taint_to_node "${k8s_taints}"
 
-		# Install CRI-O (if necessary)
-		if [[ "$do_crio_install" == "true" ]]; then
-			add_label_to_node "crio-runtime=installing"
-			deploy_crio_installer_service
-			remove_crio_installer_service
-			config_crio
-			# if running on GKE patch the CRI-O config
-			if $(check_is_gke); then
-				echo "Configuring CRI-O for GKE"
-				config_crio_for_gke
-			fi
-			crio_restart_pending=true
-			echo "yes" >${host_var_lib_sysbox_deploy_k8s}/crio_installed
-		fi
-
 		# Install or update Sysbox
 		if [[ "$do_sysbox_install" == "true" ]] ||
 			[[ "$do_sysbox_update" == "true" ]]; then
 			add_label_to_node "sysbox-runtime=installing"
 			install_sysbox_deps
 			install_sysbox
-			# Adjust cri-o's config to account for Sysbox presence and tag its restart flag
-			# accordingly. Notice that this is only needed if cri-o is being installed, there's
-			# no need to do anything in case of sysbox being updated.
-			if [[ "$do_crio_install" == "true" ]]; then
-				config_crio_for_sysbox
-				crio_restart_pending=true
-			fi
-			# Configure containerd for sysbox-runc when using containerd 2.0 with userns support
-			if is_containerd_with_userns; then
-				local config_rc=0
-				config_containerd_for_sysbox || config_rc=$?
-				case "${config_rc}" in
-				0)
-					sysbox_containerd_runtime="true"
-					;;
-				1)
-					echo "WARNING: failed to configure containerd for sysbox-runc" >&2
-					;;
-				4)
-					# RKE2/k3s node: containerd is managed by the
-					# k3s/rke2(-agent) service. The config is written but the
-					# runtime is registered only after that service restarts;
-					# don't restart it here (it would take down this
-					# daemonset) and don't wait for a runtime handler that
-					# can't show up yet. Proceed to untaint as usual.
-					echo "WARNING: sysbox-runc runtime will be registered when the k3s/rke2 service is restarted" >&2
-					echo "WARNING: restart the $(get_k8s_service_name) service (or the node) to register the sysbox-runc runtime" >&2
-					;;
-				*)
-					# The config was updated but containerd could not be
-					# restarted: don't wait for a runtime handler that can't
-					# show up until containerd restarts; warn and proceed to
-					# untaint as usual.
-					echo "WARNING: sysbox-runc runtime will be registered when containerd restarts" >&2
-					;;
-				esac
-			fi
+			# Configure containerd for the sysbox-runc runtime (the
+			# runtime precheck guarantees containerd with userns support).
+			local config_rc=0
+			config_containerd_for_sysbox || config_rc=$?
+			case "${config_rc}" in
+			0)
+				sysbox_containerd_runtime="true"
+				;;
+			1)
+				echo "WARNING: failed to configure containerd for sysbox-runc" >&2
+				;;
+			4)
+				# RKE2/k3s node: containerd is managed by the
+				# k3s/rke2(-agent) service. The config is written but the
+				# runtime is registered only after that service restarts;
+				# don't restart it here (it would take down this
+				# daemonset) and don't wait for a runtime handler that
+				# can't show up yet. Proceed to untaint as usual.
+				echo "WARNING: sysbox-runc runtime will be registered when the k3s/rke2 service is restarted" >&2
+				echo "WARNING: restart the $(get_k8s_service_name) service (or the node) to register the sysbox-runc runtime" >&2
+				;;
+			*)
+				# The config was updated but containerd could not be
+				# restarted: don't wait for a runtime handler that can't
+				# show up until containerd restarts; warn and proceed to
+				# untaint as usual.
+				echo "WARNING: sysbox-runc runtime will be registered when containerd restarts" >&2
+				;;
+			esac
 			echo "yes" >${host_var_lib_sysbox_deploy_k8s}/sysbox_installed
 			echo "$os_kernel_release" >${host_var_lib_sysbox_deploy_k8s}/os_kernel_release
-		fi
-
-		if [[ "$crio_restart_pending" == "true" ]]; then
-			restart_crio
-		fi
-
-		# Switch the K8s runtime to CRI-O (if necessary)
-		#
-		# Note: this will configure the Kubelet to use CRI-O and restart it,
-		# thereby killing all pods on the K8s node (including this daemonset).
-		# The K8s control plane will then re-create the pods, but this time
-		# with CRI-O. The operation can take up to 1 minute.
-		if [[ "$do_kubelet_use_crio" == "true" ]]; then
-			if [[ "$k8s_runtime" != "crio" ]]; then
-				echo "yes" >${host_var_lib_sysbox_deploy_k8s}/kubelet_reconfigured
-				deploy_kubelet_config_service
-			fi
-
-			# Kubelet config service cleanup
-			if [ -f ${host_var_lib_sysbox_deploy_k8s}/kubelet_reconfigured ]; then
-				remove_kubelet_config_service
-				rm -f ${host_var_lib_sysbox_deploy_k8s}/kubelet_reconfigured
-				echo "Kubelet reconfig completed."
-			fi
-
-			add_label_to_node "crio-runtime=running"
 		fi
 
 		# Remove all the sysbox pods in the node to ensure that the newly installed/updated
@@ -1920,11 +1609,7 @@ function main() {
 		rm_taint_from_node "${k8s_taints}"
 
 		if [[ "$do_sysbox_install" == "true" ]] || [[ "$sysbox_install_in_progress" == "true" ]]; then
-			if [[ "$do_kubelet_use_crio" == "true" ]]; then
-				echo "The k8s runtime on this node is CRI-O + Sysbox."
-			else
-				echo "The k8s runtime on this node is containerd + Sysbox."
-			fi
+			echo "The k8s runtime on this node is containerd + Sysbox."
 			echo "$sysbox_edition installation completed (version $sysbox_version)."
 
 		elif [[ "$do_sysbox_update" == "true" ]]; then
@@ -1938,31 +1623,10 @@ function main() {
 		# Prevent new pods being scheduled during sysbox cleanup phase.
 		add_taint_to_node "${k8s_taints}"
 
-		# Switch the K8s runtime away from CRI-O (but only if this daemonset installed CRI-O previously)
-		if [ -f ${host_var_lib_sysbox_deploy_k8s}/crio_installed ] && [[ "$k8s_runtime" == "crio" ]]; then
-			add_label_to_node "crio-runtime=removing"
-
-			# Note: this will restart kubelet with the prior runtime (not
-			# CRI-O), thereby killing all pods (including this daemonset)
-			echo "yes" >${host_var_lib_sysbox_deploy_k8s}/kubelet_reconfigured
-			deploy_kubelet_unconfig_service
-		fi
-
-		if [ -f ${host_var_lib_sysbox_deploy_k8s}/kubelet_reconfigured ]; then
-			remove_kubelet_unconfig_service
-			rm -f ${host_var_lib_sysbox_deploy_k8s}/kubelet_reconfigured
-			echo "Kubelet reconfig completed."
-		fi
-
 		# Uninstall Sysbox
 		if [ -f ${host_var_lib_sysbox_deploy_k8s}/sysbox_installed ]; then
 			add_label_to_node "sysbox-runtime=removing"
-			if [ -f ${host_var_lib_sysbox_deploy_k8s}/crio_installed ]; then
-				unconfig_crio_for_sysbox
-				crio_restart_pending=true
-			else
-				unconfig_containerd_for_sysbox
-			fi
+			unconfig_containerd_for_sysbox
 			remove_sysbox
 			remove_sysbox_deps
 			rm -f ${host_var_lib_sysbox_deploy_k8s}/sysbox_installed
@@ -1971,21 +1635,7 @@ function main() {
 			echo "$sysbox_edition removal completed."
 		fi
 
-		# Uninstall CRI-O
-		if [ -f ${host_var_lib_sysbox_deploy_k8s}/crio_installed ]; then
-			deploy_crio_removal_service
-			remove_crio_removal_service
-			crio_restart_pending=false
-			rm -f ${host_var_lib_sysbox_deploy_k8s}/crio_installed
-			rm_label_from_node "crio-runtime"
-			echo "CRI-O removal completed."
-		fi
-
 		rm -rf ${host_var_lib_sysbox_deploy_k8s}
-
-		if [[ "$crio_restart_pending" == "true" ]]; then
-			restart_crio
-		fi
 
 		# Remove all the sysbox pods in the node to ensure that no sysbox pods are
 		# left behind in an inconsistent state.

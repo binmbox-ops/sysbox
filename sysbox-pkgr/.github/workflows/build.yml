@@ -243,22 +243,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # CRI-O binaries only change when their build inputs do, and building
-      # them is by far the slowest part of the image build.
-      - name: cache CRI-O binaries
-        uses: actions/cache@v4
-        with:
-          path: k8s/bin/crio
-          key: crio-${{ matrix.arch }}-${{ hashFiles('k8s/Makefile', 'k8s/Dockerfile.crio', 'k8s/scripts/crio-build.sh') }}
-
-      # The CRI-O build container writes into k8s/bin as root, so the
-      # directory must exist beforehand to remain writable by the runner.
       - name: build sysbox-deploy-k8s image
         run: |
           version=$(tr -d '[:space:]' < sources/sysbox/VERSION)
           image_tag=$(make -C k8s --no-print-directory -s print-image-tag)
           echo "IMAGE_TAG=${image_tag}" >> "${GITHUB_ENV}"
-          mkdir -p k8s/bin
           make -C k8s --no-print-directory \
               SYS_ARCH=${{ matrix.arch }} \
               K8S_IMAGE="${K8S_IMAGE}" \

@@ -1,4 +1,0 @@
---container-runtime-endpoint=unix:///var/run/crio/crio.sock
---image-service-endpoint=unix:///var/run/crio/crio.sock
---runtime-cgroups=/system.slice/crio.service
---runtime-request-timeout=6m

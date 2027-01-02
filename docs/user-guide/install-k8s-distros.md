@@ -3,12 +3,12 @@
 This document contains info on how to setup a Kubernetes cluster to install
 Sysbox. Each section covers a different Kubernetes distro.
 
-**NOTE**: Mentions of CRI-O in this document refer to the automatic CRI-O
-fallback of the sysbox-deploy-k8s installer, which is a legacy path. Per the
+**NOTE**: The automatic CRI-O fallback of the sysbox-deploy-k8s installer was
+removed in Sysbox v0.7.7. Sysbox requires unpatched containerd v2.0.5+ with
+pod-level user namespaces (`hostUsers: false`) -- see the
 [No Support for Patched Runtimes](k8s-installations.md#no-support-for-patched-runtimes)
-declaration it is not supported, verified or troubleshot; the supported mode
-is unpatched containerd v2.0.5+ (see the
-[Supported Kubernetes Installations matrix](k8s-installations.md)).
+declaration and the [Supported Kubernetes Installations matrix](k8s-installations.md).
+On nodes that don't meet the requirement the installer exits with an error.
 
 ## Contents
 
@@ -95,10 +95,11 @@ The cluster creation process on EKS takes a while (~25 min!).
 ```console
 $ kubectl -n kube-system logs -f pod/sysbox-deploy-<pod-id>
 
-Adding K8s label "crio-runtime=installing" to node
+Detected Kubernetes version 1.34 (container runtime: containerd://2.4.3)
+Will use containerd as the container runtime for Sysbox (containerd version supports user-namespaces).
 ...
-The k8s runtime on this node is now CRI-O.
-Sysbox installation completed.
+The k8s runtime on this node is containerd + Sysbox.
+Sysbox installation completed (version 0.7.7-0).
 Done.
 ```
 
@@ -116,8 +117,8 @@ the nodes have a minimum of 4 vCPUs each.
 
 **NOTES:**
 
--   The installation of Sysbox (which also installs CRI-O on the desired K8s
-    worker nodes) takes between 1->2 minutes on AKS.
+-   The installation of Sysbox on the desired K8s worker nodes takes between
+    1->2 minutes on AKS.
 
     -   If it takes significantly longer than this, something is likely wrong. See
         [here](troubleshoot-k8s.md) for troubleshoot info.
@@ -142,8 +143,8 @@ the nodes have a minimum of 4 vCPUs each.
 
 **NOTES:**
 
--   The installation of Sysbox (which also installs CRI-O on the desired K8s
-    worker nodes) takes between 1->2 minutes on GKE.
+-   The installation of Sysbox on the desired K8s worker nodes takes between
+    1->2 minutes on GKE.
 
     -   If it takes significantly longer than this, something is likely wrong. See
         [here](troubleshoot-k8s.md) for troubleshoot info.
@@ -160,13 +161,8 @@ the nodes have a minimum of 4 vCPUs each.
 
 **NOTES:**
 
--   The installation of Sysbox (which also installs CRI-O on the desired K8s
-    worker nodes) takes between 1->2 minutes on RKE clusters.
-
--   Upon successful installation of Sysbox, all the K8s PODs will be re-spawned
-    through CRI-O. However, the control-plane components (e.g., kubelet) created as
-    Docker containers by the RKE provisioning tool, will continue to be handled by
-    docker.
+-   The installation of Sysbox on the desired K8s worker nodes takes between
+    1->2 minutes on RKE clusters.
 
 ## Rancher Next-Gen Kubernetes Engine (RKE2)
 
@@ -180,8 +176,8 @@ the nodes have a minimum of 4 vCPUs each.
 
 **NOTES:**
 
--   The installation of Sysbox (which also installs CRI-O on the desired K8s
-    worker nodes) takes between 1->2 minutes on RKE2 clusters.
+-   The installation of Sysbox on the desired K8s worker nodes takes between
+    1->2 minutes on RKE2 clusters.
 
 ## Kinvolk Lokomotive
 

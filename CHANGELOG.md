@@ -1,6 +1,13 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## [0.7.7] - Unreleased
+### Fixed
+* sysbox-pkgr/k8s: sysbox-deploy-k8s now registers the `sysbox-runc` runtime in the `plugins."io.containerd.cri.v1.runtime"` containerd config section for every config version 3 and above, so the runtime is registered on hosts whose containerd (2.3.x/2.4.x) generates a config version 4 file; the 0.7.6 installer only handled config version 3 and silently wrote version 4 hosts into the ignored legacy `plugins."io.containerd.grpc.v1.cri"` section (the runtime never showed up in CRI, and `SystemdCgroup` was misread from the wrong section and could be set to `false` on systemd hosts).
+
+### Changed
+* sysbox-pkgr/k8s: **breaking change** — removed the automatic patched CRI-O fallback and the ~610 MB patched CRI-O tree (binaries for CRI-O v1.32-v1.35, installer/removal agents, kubelet CRI-O switch agents and configs) from the sysbox-deploy-k8s image and installer. Sysbox on Kubernetes now requires unpatched containerd v2.0.5+ with user-namespace support (`hostUsers: false`), per the "No Support for Patched Runtimes" declaration; the installer exits with an explicit error on nodes that don't meet the requirement instead of installing CRI-O. Clusters running containerd older than v2.0.5 are no longer supported — upgrade containerd or use a supported Kubernetes installation (see docs/user-guide/k8s-installations.md).
+
 ## [0.7.6] - Unreleased
 ### Docs
 * Added the supported Kubernetes installations guide (docs/user-guide/k8s-installations.md): a matrix of supported k8s installations (kubeadm/generic, k3s, Flatcar, Alpine, RKE2, EKS, GKE, AKS) with minimum versions and verification status, an explicit declaration that runtimes or configurations requiring patching are not supported (clean mode: unpatched containerd >= 2.0.5 + `hostUsers: false`), and installation-specific sections for Flatcar (k3s + system extension), Alpine Linux (k3s + OpenRC), and kubeadm/generic clusters (including the known v0.7.6 installer limitation with containerd config v4); cross-linked from the Kubernetes installation guide.
