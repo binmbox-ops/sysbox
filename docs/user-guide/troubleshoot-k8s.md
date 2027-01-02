@@ -224,17 +224,22 @@ failed to apply the sysctls it injects into the pod sandbox.
 ### Cause
 
 Since containerd v2.0, the CRI plugin defaults `enable_unprivileged_ports` and
-`enable_unprivileged_icmp` to `true`. For every sandbox that uses neither the
-host network nor the host's user namespaces, containerd injects the sysctls
-`net.ipv4.ip_unprivileged_port_start = 0` and `net.ipv4.ping_group_range` into
-the sandbox spec, and the sandbox init applies them to the sandbox's network
-namespace.
+`enable_unprivileged_icmp` to `true`. containerd injects
+`net.ipv4.ip_unprivileged_port_start = 0` into every sandbox that doesn't use
+the host network and doesn't already set the sysctl -- including pods with a
+pod-level user namespace (`hostUsers: false`) -- while
+`net.ipv4.ping_group_range` is injected only when the pod does *not* have a
+pod-level user namespace. The sandbox init applies these sysctls to the
+sandbox's network namespace.
 
-The Sysbox sandbox init runs in a nested (child) user namespace, while
-containerd creates the sandbox's network namespace in the host's (parent) user
-namespace. From the nested user namespace, those `net.*` sysctls cannot be
-written to a network namespace owned by the host's user namespace: the write
-fails with `EPERM`, and the sandbox never reaches Ready.
+Whether the write succeeds depends on which user namespace owns the sandbox's
+network namespace. Without a pod-level user namespace, containerd creates the
+netns in the host's (parent) user namespace, while the Sysbox sandbox init
+runs in a nested (child) user namespace that has no `CAP_NET_ADMIN` over it:
+the `net.*` write fails with `EPERM`, and the sandbox never reaches Ready.
+With `hostUsers: false`, containerd creates the netns inside the pod's user
+namespace, the runtime has `CAP_NET_ADMIN` over it, and the injected writes
+succeed.
 
 ### Resolution: run the pod with `hostUsers: false` (recommended)
 
@@ -242,8 +247,9 @@ The documented way to run Sysbox pods is with the pod-level user namespace,
 i.e., the `hostUsers: false` directive in the pod's spec (see the examples in
 the [deployment](deploy.md#deploying-pods-with-kubernetes--sysbox) and
 [installation](install-k8s.md#launching-pods-on-sysbox) chapters). When the
-pod has its own user namespace, containerd doesn't inject these sysctls, so
-the EPERM error goes away. This requires K8s v1.30+ with containerd v2.0.5+.
+pod has its own user namespace, the sandbox's network namespace is created
+inside it, so the injected sysctl writes succeed and the EPERM error goes
+away. This requires K8s v1.30+ with containerd v2.0.5+.
 
 On nodes where the containerd overlayfs snapshotter doesn't support idmapped
 mounts, launching such pods fails instead with an error such as
