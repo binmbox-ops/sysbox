@@ -46,6 +46,11 @@ this document has only been tested in the following scenarios:
 | Rancher RKE2          |  Ubuntu Focal                              | [(6)](install-k8s-distros.md#rancher-next-gen-kubernetes-engine-rke2) |
 | Kinvolk Lokomotive    |  Flatcar                                   | [(7)](install-k8s-distros.md#kinvolk-lokomotive) |
 
+For the full matrix of supported Kubernetes installations (minimum versions,
+containerd versions, and installation-specific notes for kubeadm/generic
+clusters, k3s, RKE2, Flatcar, Alpine Linux, and the managed cloud offerings),
+see [Supported Kubernetes Installations](k8s-installations.md).
+
 Regardless of the elected Kubernetes distro and the pre-existing container
 runtime (i.e. containerd or docker), the Sysbox installation method presented
 below is the same: via the **"sysbox-deploy-k8s"** daemonset. This daemonset
@@ -82,6 +87,10 @@ Prior to installing Sysbox, ensure each K8s worker node where you will install
 Sysbox meets the following requirement:
 
 -   The node's OS must be Ubuntu Noble, Jammy, Focal, or Bionic (with a 5.4+ kernel).
+    Flatcar Container Linux and Alpine Linux worker nodes running k3s are also
+    supported; see [Flatcar](k8s-installations.md#flatcar-k3s--system-extension)
+    and [Alpine Linux](k8s-installations.md#alpine-linux-k3s--openrc) for the
+    installation-specific steps.
 
 -   The node's platform architecture must match one of the Sysbox's [supported architectures](../arch-compat.md).
 
