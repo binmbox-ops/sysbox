@@ -250,7 +250,7 @@ The Sysbox host must meet the following requirements:
 The method of installation depends on the environment where Sysbox will be
 installed:
 
-*   To install Sysbox on a Kubernetes cluster, use the [sysbox-deploy-k8s daemonset](docs/user-guide/install-k8s.md).
+*   To install Sysbox on a Kubernetes cluster, use the [sysbox-deploy-k8s daemonset](docs/user-guide/install-k8s.md). See [Supported Kubernetes Installations](docs/user-guide/k8s-installations.md) for the matrix of supported k8s installations.
 
 *   Otherwise, use the [Sysbox package](docs/user-guide/install-package.md) for
     your distro.
