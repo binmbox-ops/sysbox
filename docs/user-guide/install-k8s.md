@@ -123,6 +123,14 @@ Usage of the customized CRI-O is not ideal and makes the Sysbox installation
 on the cluster slower. Thus we recommend that the K8s cluster have containerd v2.0.5
 or above. K8s clusters v1.34 and later typically carry such versions of containerd.
 
+**NOTE**: The automatic CRI-O fallback described above is a legacy path kept
+only for backward compatibility with older containerd versions. Per the
+[No Support for Patched Runtimes](k8s-installations.md#no-support-for-patched-runtimes)
+declaration, the patched CRI-O runtime is not supported, verified or troubleshot.
+The supported installation mode is unpatched containerd v2.0.5+ with
+user-namespaced pods (`hostUsers: false`) -- see the
+[Supported Kubernetes Installations matrix](k8s-installations.md).
+
 **NOTE:** On k3s (v1.37+) and RKE2 (v1.33+) nodes the containerd config is
 regenerated from a template next to `config.toml` on every service start:
 `config-v3.toml.tmpl` (version 3 config) or `config.toml.tmpl` (version 2
@@ -165,6 +173,10 @@ This will in turn cause the Sysbox installer to restart the Kubelet on all nodes
 Sysbox is being installed, causing all pods on the node to be stopped and
 re-created. Depending on the number of pods, this process can take anywhere from
 30 secs to 2 minutes. Wait for this process to complete before proceeding.
+This CRI-O fallback path is legacy and, per the
+[No Support for Patched Runtimes](k8s-installations.md#no-support-for-patched-runtimes)
+declaration, is not supported, verified or troubleshot; use a cluster with
+containerd v2.0.5+ instead.
 
 Once Sysbox installation completes, you can proceed to deploy pods with Sysbox
 as shown in section [Pod Deployment](#launching-pods-on-sysbox).
