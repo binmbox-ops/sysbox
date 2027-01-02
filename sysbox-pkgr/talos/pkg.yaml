@@ -1,0 +1,178 @@
+name: sysbox
+variant: scratch
+shell: /bin/bash
+dependencies:
+  - stage: base
+  - image: {{ .GO_IMAGE }}
+steps:
+  # Fetch every source tarball, pinned by version/commit and verified by checksum.
+  - sources:
+      - url: https://github.com/binmbox-ops/sysbox/archive/{{ .SYSBOX_COMMIT }}.tar.gz
+        destination: sysbox.tar.gz
+        sha256: {{ .SYSBOX_SHA256 }}
+        sha512: {{ .SYSBOX_SHA512 }}
+      - url: https://download.samba.org/pub/rsync/src/rsync-{{ .RSYNC_VERSION }}.tar.gz
+        destination: rsync.tar.gz
+        sha256: {{ .RSYNC_SHA256 }}
+        sha512: {{ .RSYNC_SHA512 }}
+      - url: https://github.com/libfuse/libfuse/releases/download/fuse-{{ .FUSE_VERSION }}/fuse-{{ .FUSE_VERSION }}.tar.gz
+        destination: fuse.tar.gz
+        sha256: {{ .FUSE_SHA256 }}
+        sha512: {{ .FUSE_SHA512 }}
+    cachePaths:
+      - /.cache/go-build
+      - /tmp/go/pkg
+
+  # Install the build toolchain, lay out the source tree, apply the patches,
+  # and pre-download the Go module dependencies. Needs network.
+  - network: default
+    env:
+      GOPATH: /tmp/go
+      GOCACHE: /.cache/go-build
+      GOTOOLCHAIN: local
+      PATH: {{ .PATH }}
+    cachePaths:
+      - /.cache/go-build
+      - /tmp/go/pkg
+    prepare:
+      - |
+        # gcc/make for CGO + the static rsync build; libseccomp-dev provides the
+        # static libseccomp.a needed by sysbox-runc and sysbox-fs; git for `git apply`;
+        # meson/ninja for fusermount3; binutils for the readelf static check.
+        chmod 1777 /tmp
+        apt-get update
+        apt-get install -y --no-install-recommends \
+          build-essential libseccomp-dev git meson ninja-build pkg-config binutils
+        rm -rf /var/lib/apt/lists/*
+      - |
+        # Extract the sysbox tree (submodules are flattened in the archive),
+        # rsync and libfuse sources.
+        mkdir -p /tmp/sysbox-src /tmp/rsync-src /tmp/fuse-src
+        tar -xzf sysbox.tar.gz --strip-components=1 -C /tmp/sysbox-src
+        tar -xzf rsync.tar.gz --strip-components=1 -C /tmp/rsync-src
+        tar -xzf fuse.tar.gz --strip-components=1 -C /tmp/fuse-src
+      - |
+        # Bundle the pre-generated protobuf files (sysbox .gitignore them, and the
+        # build image has no protoc). They land next to the checked-in _grpc.pb.go files.
+        cp /pkg/protobuf/sysboxFsProtobuf.pb.go /tmp/sysbox-src/sysbox-ipc/sysboxFsGrpc/sysboxFsProtobuf/
+        cp /pkg/protobuf/sysboxMgrProtobuf.pb.go /tmp/sysbox-src/sysbox-ipc/sysboxMgrGrpc/sysboxMgrProtobuf/
+      - |
+        # Apply the optional portability patches. `git apply -p1` tolerates the
+        # leading '#' comment lines and works outside a git repository.
+        cd /tmp/sysbox-src/sysbox-mgr
+        git apply -p1 /pkg/patches/0003-sysbox-mgr-preflightCheck-nonfatal.patch
+        cd /tmp/sysbox-src/sysbox-runc
+        git apply -p1 /pkg/patches/0004-sysbox-runc-switchDockerDns-nonfatal.patch
+    build:
+      - |
+        # go.sum is present in every module, so downloads are verified against it and
+        # GOSUMDB is never consulted. This populates the module cache for the offline build.
+        cd /tmp/sysbox-src/sysbox-ipc && go mod download
+        cd /tmp/sysbox-src/sysbox-runc && go mod download
+        cd /tmp/sysbox-src/sysbox-mgr && go mod download
+        cd /tmp/sysbox-src/sysbox-fs && go mod download
+
+  # Build everything with no network access, then install and validate.
+  - network: none
+    env:
+      GOPATH: /tmp/go
+      GOCACHE: /.cache/go-build
+      GOTOOLCHAIN: local
+      GOPROXY: "off"
+      GOSUMDB: "off"
+      PATH: {{ .PATH }}
+    cachePaths:
+      - /.cache/go-build
+      - /tmp/go/pkg
+    build:
+      - |
+        cd /tmp/sysbox-src
+        BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        SYSBOX_LDFLAGS="-X 'main.edition=Community Edition (CE)' -X main.version={{ .SYSBOX_VERSION }} -X main.commitId={{ .SYSBOX_COMMIT }} -X main.builtAt=${BUILT_AT} -X main.builtBy=binmbox-ops"
+
+        # sysbox-runc: seccomp + apparmor + idmapped mounts, statically linked.
+        cd sysbox-runc
+        CGO_ENABLED=1 go build -buildvcs=false -trimpath \
+          -tags "seccomp apparmor idmapped_mnt netgo osusergo" \
+          -ldflags "-extldflags -static ${SYSBOX_LDFLAGS}" \
+          -o sysbox-runc .
+
+        # sysbox-mgr: idmapped mounts, statically linked.
+        cd ../sysbox-mgr
+        CGO_ENABLED=1 go build -buildvcs=false -trimpath \
+          -tags "idmapped_mnt netgo osusergo" -installsuffix netgo \
+          -ldflags "-w -extldflags -static ${SYSBOX_LDFLAGS}" \
+          -o sysbox-mgr .
+
+        # sysbox-fs: FUSE filesystem, statically linked.
+        cd ../sysbox-fs
+        CGO_ENABLED=1 go build -buildvcs=false -trimpath \
+          -tags "netgo osusergo" -installsuffix netgo \
+          -ldflags "-extldflags -static ${SYSBOX_LDFLAGS}" \
+          -o sysbox-fs ./cmd/sysbox-fs
+      - |
+        # Static rsync. sysbox-mgr invokes it by bare name for volume/user mapping.
+        # Bundled zlib/popt are used; every optional external dependency is disabled.
+        cd /tmp/rsync-src
+        ./configure.sh --srcdir=. --with-included-zlib --with-included-popt \
+          --disable-md2man --disable-acl-support --disable-idn --disable-lz4 \
+          --disable-openssl --disable-xxhash --disable-zstd --disable-iconv \
+          --disable-roll-simd --disable-roll-asm --disable-md5-asm \
+          --disable-xattr-support LDFLAGS=-static
+        make -j"$(nproc)"
+      - |
+        # Static fusermount3 (libfuse). sysbox-fs executes it by bare name to mount
+        # the per-container FUSE filesystem.
+        cd /tmp/fuse-src
+        meson setup _build -Dc_link_args=-static \
+          -Dexamples=false -Dtests=false -Duseroot=false -Dinitscriptdir=''
+        ninja -C _build util/fusermount3
+    install:
+      - |
+        mkdir -p /rootfs/usr/local/bin /rootfs/usr/local/etc/containers /rootfs/etc/cri/conf.d
+
+        # CRI runtime handler binary and host-mode service daemons.
+        cp /tmp/sysbox-src/sysbox-runc/sysbox-runc /rootfs/usr/local/bin/sysbox-runc
+        cp /tmp/sysbox-src/sysbox-mgr/sysbox-mgr /rootfs/usr/local/bin/sysbox-mgr
+        cp /tmp/sysbox-src/sysbox-fs/sysbox-fs /rootfs/usr/local/bin/sysbox-fs
+        # Helpers invoked by bare name (sysbox-mgr -> rsync, sysbox-fs -> fusermount3).
+        cp /tmp/rsync-src/rsync /rootfs/usr/local/bin/rsync
+        cp /tmp/fuse-src/_build/util/fusermount3 /rootfs/usr/local/bin/fusermount3
+        chmod 0755 /rootfs/usr/local/bin/sysbox-runc \
+          /rootfs/usr/local/bin/sysbox-mgr \
+          /rootfs/usr/local/bin/sysbox-fs \
+          /rootfs/usr/local/bin/rsync \
+          /rootfs/usr/local/bin/fusermount3
+      - |
+        # Every shipped binary must be statically linked (Talos has no glibc).
+        for bin in sysbox-runc sysbox-mgr sysbox-fs rsync fusermount3; do
+          if readelf -l "/rootfs/usr/local/bin/${bin}" | grep -q INTERP; then
+            echo "${bin} is dynamically linked" >&2
+            exit 1
+          fi
+        done
+      - |
+        # Host-mode service definitions.
+        cp /pkg/rootfs/usr/local/etc/containers/sysbox-mgr.yaml /rootfs/usr/local/etc/containers/sysbox-mgr.yaml
+        cp /pkg/rootfs/usr/local/etc/containers/sysbox-fs.yaml /rootfs/usr/local/etc/containers/sysbox-fs.yaml
+        # CRI runtime registration.
+        cp /pkg/rootfs/etc/cri/conf.d/10-sysbox.part /rootfs/etc/cri/conf.d/10-sysbox.part
+    test:
+      - |
+        mkdir -p /extensions-validator-rootfs
+        cp -r /rootfs/ /extensions-validator-rootfs/rootfs
+        cp /pkg/manifest.yaml /extensions-validator-rootfs/manifest.yaml
+        /extensions-validator validate --rootfs=/extensions-validator-rootfs --pkg-name="${PKG_NAME}"
+    sbom:
+      outputPath: /rootfs/usr/local/share/spdx/sysbox.spdx.json
+      version: {{ .SYSBOX_VERSION }}
+      licenses:
+        - Apache-2.0
+        - GPL-3.0
+        - GPL-2.0
+        - LGPL-2.1
+finalize:
+  - from: /rootfs
+    to: /rootfs
+  - from: /pkg/manifest.yaml
+    to: /

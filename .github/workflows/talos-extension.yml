@@ -1,9 +1,10 @@
 #
 # Sysbox Talos system extension.
 #
-# Builds the static sysbox binaries and the static helpers Talos does not ship
-# (rsync, fusermount3), assembles the Talos system-extension OCI image, and
-# uses Talos' imager to:
+# Builds the extension with bldr (sysbox-pkgr/talos/Pkgfile + pkg.yaml): the
+# package builds sysbox-runc, sysbox-mgr, sysbox-fs from the pinned source
+# commit together with static rsync and fusermount3, and outputs the
+# Talos system-extension OCI image. The workflow then uses Talos' imager to:
 #
 #   1. (primary) build a custom Talos v1.15.0 nocloud installer qcow2 with the
 #      extension baked in, for testing on the talos-dev Proxmox cluster (the
@@ -19,9 +20,11 @@
 # registry is involved. Nothing is published anywhere except the workflow
 # artifacts.
 #
-# NOTE: the imager steps require a Docker-capable runner (GitHub's
-# ubuntu-latest has one) and pull the Talos/HeimdallOS installer images from
-# ghcr.io, so they need outbound network access.
+# NOTE: the bldr and imager steps require a Docker-capable runner (GitHub's
+# ubuntu-latest has one), outbound network access (base images from Docker
+# Hub / ghcr.io, source tarballs, Debian packages, Talos/HeimdallOS installer
+# images from ghcr.io), and a buildx docker-container builder because Pkgfile
+# uses a custom buildkit frontend (# syntax = ghcr.io/siderolabs/bldr:v0.6.6).
 #
 
 name: talos-extension
@@ -37,9 +40,8 @@ permissions:
   contents: read
 
 env:
-  # The go.mod files require >= 1.24.0 (sysbox-fs: 1.25.0); toolchain
-  # switching handles the rest.
-  GO_VERSION: '1.26.12'
+  # Pinned extension build/Docker images.
+  BLDR_IMAGE: ghcr.io/siderolabs/bldr:v0.6.6
   # Pinned Talos / HeimdallOS versions. The talos-dev test cluster runs Talos
   # v1.15.0, and HeimdallOS v1.15.0-heimdall.5 is based on Talos v1.15.0.
   TALOS_VERSION: 'v1.15.0'
@@ -51,136 +53,26 @@ env:
   QEMU_GUEST_AGENT_EXTENSION: 'ghcr.io/siderolabs/qemu-guest-agent:11.2.0'
   # Local registry used to hand the freshly built extension image to imager.
   EXT_IMAGE: localhost:5000/sysbox-talos-extension
+  # Parallelism cap passed to bldr step scripts (optional).
+  BLDR_JOBS: '8'
 
 jobs:
-  binaries:
-    name: sysbox static binaries (linux/amd64)
+  extension:
+    name: sysbox extension OCI image (bldr)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-
-      - name: Set up git identity (ldflags stamp builtBy)
-        run: |
-          git config --global user.name "${GITHUB_ACTOR}"
-          git config --global user.email "${GITHUB_ACTOR}@users.noreply.github.com"
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential libseccomp-dev git unzip
-
-      - name: Install protoc (protobuf codegen)
-        run: |
-          set -eu
-          # sysbox-ipc generates the gRPC/protobuf Go code at build time (the
-          # generated .pb.go files are not committed); the Makefiles expect
-          # protoc on PATH and its well-known types in /usr/local/include.
-          protover=21.12
-          curl -fsSLO "https://github.com/protocolbuffers/protobuf/releases/download/v${protover}/protoc-${protover}-linux-x86_64.zip"
-          sudo unzip -q "protoc-${protover}-linux-x86_64.zip" -d /usr/local
-          rm -f "protoc-${protover}-linux-x86_64.zip"
-          go install github.com/golang/protobuf/protoc-gen-go@latest
-          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.5.1
-          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
-          protoc --version
-
-      - name: Build static binaries (sysbox-runc + recvtty, sysbox-fs, sysbox-mgr)
-        run: make sysbox-static-local EDITION="Community Edition (CE)"
-
-      - name: Verify binaries are static
-        run: |
-          set -eu
-          for bin in sysbox-runc/build/amd64/sysbox-runc \
-                     sysbox-fs/build/amd64/sysbox-fs \
-                     sysbox-mgr/build/amd64/sysbox-mgr \
-                     sysbox-runc/contrib/cmd/recvtty/recvtty; do
-            [[ -f ${bin} ]] || { echo "missing ${bin}" >&2; exit 1; }
-            if readelf -l "${bin}" | grep -q INTERP; then
-              echo "${bin} is NOT statically linked" >&2
-              exit 1
-            fi
-          done
-          echo "all binaries are static"
-
-      - name: Upload binaries
-        uses: actions/upload-artifact@v4
-        with:
-          name: sysbox-binaries
-          path: |
-            sysbox-runc/build/amd64/sysbox-runc
-            sysbox-fs/build/amd64/sysbox-fs
-            sysbox-mgr/build/amd64/sysbox-mgr
-            sysbox-runc/contrib/cmd/recvtty/recvtty
-          if-no-files-found: error
-
-  helpers:
-    name: static helpers (rsync, fusermount3)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential meson ninja-build pkg-config binutils curl
-
-      - name: Build static rsync + fusermount3
-        # Talos is musl-based with no glibc, so the helpers sysbox needs but
-        # Talos does not ship must be statically linked.
-        run: bash sysbox-pkgr/talos/build-helpers.sh "${PWD}/_helpers-build" "${PWD}/_helpers-out"
-
-      - name: Upload helpers
-        uses: actions/upload-artifact@v4
-        with:
-          name: sysbox-helpers
-          path: |
-            _helpers-out/rsync
-            _helpers-out/fusermount3
-          if-no-files-found: error
-
-  installer-qcow2:
-    name: custom Talos nocloud qcow2 installer
-    runs-on: ubuntu-latest
-    needs: [binaries, helpers]
     timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Download sysbox binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: sysbox-binaries
-          path: dl/binaries
-
-      - name: Download helpers
-        uses: actions/download-artifact@v4
-        with:
-          name: sysbox-helpers
-          path: dl/helpers
-
-      - name: Flatten into a single bin dir
+      - name: Read extension version (Pkgfile)
+        id: version
         run: |
           set -eu
-          mkdir -p bin
-          cp dl/binaries/sysbox-runc/build/amd64/sysbox-runc     bin/sysbox-runc
-          cp dl/binaries/sysbox-fs/build/amd64/sysbox-fs         bin/sysbox-fs
-          cp dl/binaries/sysbox-mgr/build/amd64/sysbox-mgr       bin/sysbox-mgr
-          cp dl/binaries/sysbox-runc/contrib/cmd/recvtty/recvtty bin/recvtty
-          cp dl/helpers/rsync                                   bin/rsync
-          cp dl/helpers/fusermount3                             bin/fusermount3
-          ls -l bin
+          version="$(sed -n 's/^[[:space:]]*SYSBOX_VERSION:[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' sysbox-pkgr/talos/Pkgfile | head -n1)"
+          [ -n "${version}" ] || { echo "SYSBOX_VERSION not found in Pkgfile" >&2; exit 1; }
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "extension version: ${version}"
 
       - name: Start local registry
         run: |
@@ -192,15 +84,114 @@ jobs:
           done
           curl -fsS http://localhost:5000/v2/ >/dev/null
 
-      - name: Build and push the extension OCI image
+      - name: Set up buildx builder
+        # The bldr frontend needs the docker-container driver; the default
+        # docker driver does not support custom frontends.
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker-container
+          # Host network: the builder container must reach the local registry
+          # on localhost:5000 (and is the same network imager later uses).
+          driver-opts: network=host
+          use: true
+
+      - name: Build and push the extension image with bldr
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -eu
-          version="$(tr -d '[:space:]' < VERSION)"
-          bash sysbox-pkgr/talos/build-extension.sh \
-            --bin-dir "${PWD}/bin" \
-            --version "${version}" \
-            --image "${EXT_IMAGE}:${version}" \
-            --push
+          # Reproducible build timestamp (SOURCE_DATE_EPOCH) from the commit.
+          epoch="$(git log -1 --format=%ct)"
+          docker buildx build \
+            --target sysbox \
+            --file Pkgfile \
+            --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --secret id=BLDR_JOBS,env=BLDR_JOBS \
+            --build-arg=SOURCE_DATE_EPOCH="${epoch}" \
+            --tag "${EXT_IMAGE}:${VERSION}" \
+            --output type=registry,registry.insecure=true,name=${EXT_IMAGE}:${VERSION} \
+            .
+        working-directory: sysbox-pkgr/talos
+
+      - name: Smoke-check the pushed extension image
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          # The extension image is scratch-based (no shell); inspect its
+          # file list with a plain pull + export instead of running it.
+          docker pull --platform linux/amd64 "${EXT_IMAGE}:${VERSION}"
+          docker create --name ext "${EXT_IMAGE}:${VERSION}" >/dev/null
+          docker export ext | tar -tf - | sort > /tmp/ext-files.txt
+          docker rm ext >/dev/null
+          cat /tmp/ext-files.txt
+          for f in manifest.yaml \
+                   rootfs/usr/local/bin/sysbox-runc \
+                   rootfs/usr/local/bin/sysbox-mgr \
+                   rootfs/usr/local/bin/sysbox-fs \
+                   rootfs/usr/local/bin/rsync \
+                   rootfs/usr/local/bin/fusermount3 \
+                   rootfs/etc/cri/conf.d/10-sysbox.part \
+                   rootfs/usr/local/etc/containers/sysbox-mgr.yaml \
+                   rootfs/usr/local/etc/containers/sysbox-fs.yaml \
+                   rootfs/usr/local/share/spdx/sysbox.spdx.json; do
+            grep -qx "${f}" /tmp/ext-files.txt || { echo "missing ${f} in extension image" >&2; exit 1; }
+          done
+
+  installer-qcow2:
+    name: custom Talos nocloud qcow2 installer
+    runs-on: ubuntu-latest
+    needs: [extension]
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Read extension version (Pkgfile)
+        id: version
+        run: |
+          set -eu
+          version="$(sed -n 's/^[[:space:]]*SYSBOX_VERSION:[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' sysbox-pkgr/talos/Pkgfile | head -n1)"
+          [ -n "${version}" ] || { echo "SYSBOX_VERSION not found in Pkgfile" >&2; exit 1; }
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Start local registry
+        run: |
+          set -eu
+          docker run -d -p 5000:5000 --name reg registry:2
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:5000/v2/ >/dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS http://localhost:5000/v2/ >/dev/null
+
+      - name: Set up buildx builder
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker-container
+          # Host network: the builder container must reach the local registry
+          # on localhost:5000 (and is the same network imager later uses).
+          driver-opts: network=host
+          use: true
+
+      - name: Build and push the extension image with bldr
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          epoch="$(git log -1 --format=%ct)"
+          docker buildx build \
+            --target sysbox \
+            --file Pkgfile \
+            --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --secret id=BLDR_JOBS,env=BLDR_JOBS \
+            --build-arg=SOURCE_DATE_EPOCH="${epoch}" \
+            --tag "${EXT_IMAGE}:${VERSION}" \
+            --output type=registry,registry.insecure=true,name=${EXT_IMAGE}:${VERSION} \
+            .
+        working-directory: sysbox-pkgr/talos
 
       - name: Build the nocloud qcow2 installer
         # Custom imager profile: the built-in nocloud-amd64-1.15.0 profile
@@ -211,9 +202,10 @@ jobs:
         # --system-extension-image flags (they are only applied on top of
         # built-in profiles), so the extensions are listed in the profile
         # itself.
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -eu
-          version="$(tr -d '[:space:]' < VERSION)"
           mkdir -p out/qcow2
           cat > imager-nocloud-qcow2.yaml <<EOF
           arch: amd64
@@ -233,7 +225,7 @@ jobs:
               imageRef: ghcr.io/siderolabs/installer-base:1.15.0
             systemExtensions:
               - imageRef: ${QEMU_GUEST_AGENT_EXTENSION}
-              - imageRef: ${EXT_IMAGE}:${version}
+              - imageRef: ${EXT_IMAGE}:${VERSION}
           output:
             kind: image
             imageOptions:
@@ -264,35 +256,19 @@ jobs:
   boot-assets:
     name: boot assets (Talos + HeimdallOS)
     runs-on: ubuntu-latest
-    needs: [binaries, helpers]
+    needs: [extension]
     timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Download sysbox binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: sysbox-binaries
-          path: dl/binaries
-
-      - name: Download helpers
-        uses: actions/download-artifact@v4
-        with:
-          name: sysbox-helpers
-          path: dl/helpers
-
-      - name: Flatten into a single bin dir
+      - name: Read extension version (Pkgfile)
+        id: version
         run: |
           set -eu
-          mkdir -p bin
-          cp dl/binaries/sysbox-runc/build/amd64/sysbox-runc     bin/sysbox-runc
-          cp dl/binaries/sysbox-fs/build/amd64/sysbox-fs         bin/sysbox-fs
-          cp dl/binaries/sysbox-mgr/build/amd64/sysbox-mgr       bin/sysbox-mgr
-          cp dl/binaries/sysbox-runc/contrib/cmd/recvtty/recvtty bin/recvtty
-          cp dl/helpers/rsync                                   bin/rsync
-          cp dl/helpers/fusermount3                             bin/fusermount3
-          ls -l bin
+          version="$(sed -n 's/^[[:space:]]*SYSBOX_VERSION:[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' sysbox-pkgr/talos/Pkgfile | head -n1)"
+          [ -n "${version}" ] || { echo "SYSBOX_VERSION not found in Pkgfile" >&2; exit 1; }
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
       - name: Start local registry
         run: |
@@ -304,45 +280,64 @@ jobs:
           done
           curl -fsS http://localhost:5000/v2/ >/dev/null
 
-      - name: Build and push the extension OCI image
+      - name: Set up buildx builder
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker-container
+          # Host network: the builder container must reach the local registry
+          # on localhost:5000 (and is the same network imager later uses).
+          driver-opts: network=host
+          use: true
+
+      - name: Build and push the extension image with bldr
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -eu
-          version="$(tr -d '[:space:]' < VERSION)"
-          bash sysbox-pkgr/talos/build-extension.sh \
-            --bin-dir "${PWD}/bin" \
-            --version "${version}" \
-            --image "${EXT_IMAGE}:${version}" \
-            --push
+          epoch="$(git log -1 --format=%ct)"
+          docker buildx build \
+            --target sysbox \
+            --file Pkgfile \
+            --platform linux/amd64 \
+            --provenance=false --sbom=false \
+            --secret id=BLDR_JOBS,env=BLDR_JOBS \
+            --build-arg=SOURCE_DATE_EPOCH="${epoch}" \
+            --tag "${EXT_IMAGE}:${VERSION}" \
+            --output type=registry,registry.insecure=true,name=${EXT_IMAGE}:${VERSION} \
+            .
+        working-directory: sysbox-pkgr/talos
 
       - name: Generate Talos boot assets
         # imager v1.15.0 requires an explicit profile argument; use the
         # built-in 'iso' profile (bootable installer media).
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -eu
-          version="$(tr -d '[:space:]' < VERSION)"
           mkdir -p out/talos
           docker run --rm --network host \
             -v "${PWD}/out/talos:/out" \
             "ghcr.io/siderolabs/imager:${TALOS_VERSION}" \
             iso \
             --arch amd64 \
-            --system-extension-image "${EXT_IMAGE}:${version}" \
+            --system-extension-image "${EXT_IMAGE}:${VERSION}" \
             --output /out
           # imager runs as root in the container; make the assets readable for
           # the artifact upload step.
           sudo chown -R "$(id -u):$(id -g)" out/talos
 
       - name: Generate HeimdallOS boot assets
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -eu
-          version="$(tr -d '[:space:]' < VERSION)"
           mkdir -p out/heimdall
           docker run --rm --network host \
             -v "${PWD}/out/heimdall:/out" \
             "ghcr.io/heimdallos/imager:${HEIMDALL_VERSION}" \
             iso \
             --arch amd64 \
-            --system-extension-image "${EXT_IMAGE}:${version}" \
+            --system-extension-image "${EXT_IMAGE}:${VERSION}" \
             --output /out
           sudo chown -R "$(id -u):$(id -g)" out/heimdall
 

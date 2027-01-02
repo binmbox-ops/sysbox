@@ -1,0 +1,8 @@
+name: base
+variant: scratch
+shell: /bin/bash
+dependencies:
+  - image: ghcr.io/siderolabs/extensions-validator:c0c37e7
+finalize:
+  - from: /
+    to: /

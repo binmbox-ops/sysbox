@@ -1,0 +1,29 @@
+# syntax = ghcr.io/siderolabs/bldr:v0.6.6
+
+format: v1alpha2
+
+vars:
+  # sysbox source: the GitHub archive of the release commit already contains
+  # every submodule flattened (sysbox-ipc, sysbox-libs, sysbox-mgr,
+  # sysbox-runc, sysbox-fs, sysbox-fs/bazil), so a single tarball is fetched.
+  SYSBOX_VERSION: "0.8.0"
+  SYSBOX_COMMIT: "38ed3614f1a1094d1595df3cab2be2e0736f9aa2"
+  SYSBOX_SHA256: f9e68896a95d0ff44b1ae6001d690d2b6c3a9e47bae1c9d6cae1226203e1afbe
+  SYSBOX_SHA512: 4388265ee8369afeb10afb1176d16159219731205e746ed6a1302d3c9d9ce5341db28bc6bf1732c2abd89256444984c9ce15df03e96e4d3adfa54b68d268864b
+
+  # Static rsync (invoked by sysbox-mgr by bare name).
+  RSYNC_VERSION: "3.5.3"
+  RSYNC_SHA256: 5e7bf581746e89bceb8f07ee0737e8e507ce8502a939354a24da1411c4dc8446
+  RSYNC_SHA512: 6a9aca1df3d2f140b3a7645a83ff11e9d5054016aa0c23824fa5e17f592a99c62c5de95857c945064d4671976c02f6934b7bd136c7eec6fc8ed99a8edbe25178
+
+  # libfuse: only fusermount3 is built (sysbox-fs executes it to mount FUSE).
+  FUSE_VERSION: "3.17.2"
+  FUSE_SHA256: 3d932431ad94e86179e5265cddde1d67aa3bb2fb09a5bd35c641f86f2b5ed06f
+  FUSE_SHA512: fa3bec4b84ce26cd6a1679d669565f55faabf32ab59f406f59e7046e80302d788ed9cc0e895f66163e031a77a46717c4bbc1327ddc4735a8ee4700239ba1e1be
+
+  # Build toolchain image (Debian trixie + Go 1.26).
+  GO_IMAGE: docker.io/library/golang:1.26.12-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045
+  PATH: "/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+labels:
+  org.opencontainers.image.source: https://github.com/binmbox-ops/sysbox

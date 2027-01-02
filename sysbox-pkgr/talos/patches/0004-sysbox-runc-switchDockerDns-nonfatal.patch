@@ -1,0 +1,21 @@
+# sysbox-runc: doDockerDnsSwitch() failure is a warning, not a fatal error.
+# Minimal hosts (e.g., Talos Linux) may not ship iptables-save/iptables-restore;
+# switchDockerDnsIP already rewrites resolv.conf to the default gateway.
+diff --git a/libcontainer/rootfs_init_linux.go b/libcontainer/rootfs_init_linux.go
+--- a/libcontainer/rootfs_init_linux.go
++++ b/libcontainer/rootfs_init_linux.go
+@@ -608,7 +608,13 @@
+ 		newDns := l.reqs[0].NewDns
+ 
+ 		if err := doDockerDnsSwitch(oldDns, newDns); err != nil {
+-			return newSystemErrorWithCausef(err, "Docker DNS switch from %s to %s", oldDns, newDns)
++			// Minimal hosts (e.g., Talos Linux) may not ship iptables-save /
++			// iptables-restore, in which case the DNAT rule for the Docker
++			// embedded DNS cannot be installed. Do not fail the container:
++			// switchDockerDnsIP already rewrites the container's resolv.conf
++			// to point at the default gateway, so DNS keeps working without
++			// the iptables rule.
++			logrus.Warnf("Docker DNS switch from %s to %s failed: %v", oldDns, newDns, err)
+ 		}
+ 
+ 		// Enable routing of local-host addresses so that packets make it

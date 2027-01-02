@@ -1,10 +1,18 @@
 # Sysbox — Talos system extension
 
 This directory builds **Sysbox** as a [Talos Linux system
-extension](https://docs.siderolabs.com/talos/latest/build-and-extend-talos/custom-images-and-development/system-extensions).
+extension](https://docs.siderolabs.com/talos/latest/build-and-extend-talos/custom-images-and-development/system-extensions)
+with [bldr](https://github.com/siderolabs/bldr) (`Pkgfile` + `pkg.yaml`).
 Sysbox runs *system containers* — containers that can run systemd, Docker or
 Kubernetes inside, unprivileged — by always placing the container in a user
 namespace and partially virtualizing `procfs`/`sysfs`.
+
+The bldr package builds everything from pinned sources inside the build
+container: `sysbox-runc`, `sysbox-mgr` and `sysbox-fs` from the binmbox-ops
+sysbox tree (a single tarball pinned by commit and checksum), plus the
+static helpers Talos does not ship (`rsync`, `fusermount3`). No prebuilt
+binaries and no external container build scripts are involved; the build
+output is the extension OCI image itself.
 
 The extension ships everything Sysbox needs and wires it into Talos:
 
@@ -13,12 +21,12 @@ The extension ships everything Sysbox needs and wires it into Talos:
 | `/usr/local/bin/sysbox-runc` | the OCI runtime; invoked on the host by containerd |
 | `/usr/local/bin/sysbox-mgr`  | manager daemon; runs as an extension service |
 | `/usr/local/bin/sysbox-fs`   | FUSE filesystem daemon; runs as an extension service |
-| `/usr/local/bin/recvtty`     | PTY helper used by `sysbox-runc` |
 | `/usr/local/bin/rsync`       | statically linked; `sysbox-mgr` syncs data stores with it |
 | `/usr/local/bin/fusermount3` | statically linked; `sysbox-fs` mounts FUSE filesystems with it |
 | `/etc/cri/conf.d/10-sysbox.part` | registers the `sysbox-runc` containerd CRI runtime handler |
 | `/usr/local/etc/containers/sysbox-mgr.yaml` | extension service spec (host runner mode) |
 | `/usr/local/etc/containers/sysbox-fs.yaml`  | extension service spec (host runner mode) |
+| `/usr/local/share/spdx/sysbox.spdx.json` | SPDX SBOM of the package |
 
 `rsync` and `fusermount3` are bundled because Talos does not ship them; both
 are built statically (Talos is musl-based and has no glibc). `modprobe` and
@@ -43,18 +51,23 @@ Talos v1.15.0 and supports it).
 * Talos **>= v1.14.0**, or HeimdallOS **>= v1.15.0**.
 * Unprivileged user namespaces enabled on the node (Talos disables them by
   default). See the machine configuration below.
+* Kubernetes **v1.30+** with containerd **v2.0.5+** for running system
+  container pods: sysbox-runc pods require `hostUsers: false` (see
+  [Running a Sysbox container](#running-a-sysbox-container)). The CRI
+  configuration is not modified beyond registering the runtime handler in
+  `/etc/cri/conf.d/10-sysbox.part`.
 
 ## Installing the extension
 
 ### Option A — use a prebuilt boot asset
 
 The [`talos-extension.yml`](../../.github/workflows/talos-extension.yml)
-workflow builds the extension and uses Talos' `imager` to bake it into
-bootable assets for the pinned Talos and HeimdallOS releases (the versions
-are pinned in the workflow's `env:` block: `TALOS_VERSION`,
-`HEIMDALL_VERSION`, `QEMU_GUEST_AGENT_EXTENSION`). Run the workflow (or let
-it run on a push to `feat/talos-extension` / `release-*`) and download the
-artifacts:
+workflow builds the extension with bldr and uses Talos' `imager` to bake it
+into bootable assets for the pinned Talos and HeimdallOS releases (the
+versions are pinned in the workflow's `env:` block: `TALOS_VERSION`,
+`HEIMDALL_VERSION`, `QEMU_GUEST_AGENT_EXTENSION`; the extension version comes
+from `Pkgfile`). Run the workflow (or let it run on a push to
+`feat/talos-extension` / `release-*`) and download the artifacts:
 
 * `talos-nocloud-qcow2` — a ready Talos v1.15.0 **nocloud qcow2** with the
   extension baked in, for the talos-dev test cluster; see
@@ -65,25 +78,42 @@ artifacts:
 
 ### Option B — build it yourself
 
+The build is a single bldr (buildkit) run; the context is this directory
+(`sysbox-pkgr/talos`). A custom buildkit frontend (`# syntax =`) needs the
+`docker-container` buildx driver:
+
 ```bash
-# 1. static sysbox binaries (from the repo root)
-make sysbox-static-local EDITION="Community Edition (CE)"
+cd sysbox-pkgr/talos
 
-# 2. static rsync + fusermount3 (run inside a container with
-#    build-essential meson ninja-build pkg-config; see build-helpers.sh)
-sysbox-pkgr/talos/build-helpers.sh
+docker buildx create --name bldr --driver docker-container --use
 
-# 3. assemble + build the extension OCI image, push it somewhere reachable
-sysbox-pkgr/talos/build-extension.sh \
-    --bin-dir <dir-with-the-six-binaries> \
-    --image ghcr.io/<you>/sysbox-talos-extension:0.8.0 \
-    --push
+# Build the extension image, reproducible timestamp from git, and push it.
+docker buildx build \
+    --target sysbox \
+    --file Pkgfile \
+    --provenance=false --sbom=false \
+    --build-arg=SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+    --tag ghcr.io/<you>/sysbox-talos-extension:0.8.0 \
+    --push .
 
-# 4. bake it into a boot asset with imager
-docker run --rm -v "$PWD/out:/out" ghcr.io/siderolabs/imager:v1.15.0 \
-    --arch amd64 \
+# Bake it into a boot asset with imager
+docker run --rm --network host -v "$PWD/out:/out" ghcr.io/siderolabs/imager:v1.15.0 \
+    iso --arch amd64 \
     --system-extension-image ghcr.io/<you>/sysbox-talos-extension:0.8.0 \
     --output /out
+```
+
+Version and source pins live in `Pkgfile` (`vars:`): `SYSBOX_VERSION`,
+`SYSBOX_COMMIT` and the sha256/sha512 of every downloaded tarball. The
+patches in `patches/` are applied to the sysbox tree during the build;
+`protobuf/` carries the generated gRPC/protobuf files that sysbox's upstream
+`.gitignore` excludes from its tree.
+
+To validate the package without building the image:
+
+```bash
+docker run --rm --security-opt label=disable -v "$PWD:/src" \
+    ghcr.io/siderolabs/bldr:v0.6.6 --root=/src validate --checksums
 ```
 
 ## Custom installer qcow2 (talos-dev test cluster)
@@ -247,7 +277,10 @@ handler: sysbox-runc
 ```
 
 Then select it from a pod. System containers must opt into a user namespace
-with `hostUsers: false`:
+with `hostUsers: false` — this is the documented and only supported mode for
+sysbox-runc pods on Kubernetes (K8s **v1.30+** with containerd **v2.0.5+**;
+see `docs/user-guide/deploy.md`, `docs/user-guide/install-k8s.md` and
+`docs/user-guide/storage.md`):
 
 ```yaml
 apiVersion: v1
@@ -261,6 +294,10 @@ spec:
     - name: syscont
       image: nestybox/ubuntu-noble-systemd-docker
 ```
+
+The extension does not patch the CRI configuration for pods that omit
+`hostUsers: false`; the only CRI change is the runtime handler registration
+in `/etc/cri/conf.d/10-sysbox.part`.
 
 ## Verifying
 

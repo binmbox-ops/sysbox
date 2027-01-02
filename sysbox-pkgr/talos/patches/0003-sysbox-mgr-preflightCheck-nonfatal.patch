@@ -1,0 +1,23 @@
+# sysbox-mgr: preFlightCheck() treats missing modprobe/iptables as a warning, not a fatal error.
+# Minimal hosts (e.g., Talos Linux) may not ship them; modprobe is best-effort and
+# sysbox-mgr does not invoke iptables. rsync remains a hard requirement.
+diff --git a/utils.go b/utils.go
+index d5b9d2c..90f3265 100644
+--- a/utils.go
++++ b/utils.go
+@@ -1090,6 +1090,15 @@ func mntSrcUidShiftNeeded(mntSrc string, uid, gid uint32) (bool, uint32, uint32,
+ func preFlightCheck() error {
+ 	for _, prog := range progDeps {
+ 		if !libutils.CmdExists(prog) {
++			// Minimal hosts (e.g., Talos Linux) may not ship modprobe or
++			// iptables. modprobe is only invoked on a best-effort basis
++			// (kernel module loading, e.g. shiftfs) and iptables is not used
++			// by sysbox-mgr at all, so their absence is not fatal. rsync is
++			// genuinely required for volume creation and is checked below.
++			if prog == "modprobe" || prog == "iptables" {
++				logrus.Warnf("%s is not installed on host; continuing", prog)
++				continue
++			}
+ 			return fmt.Errorf("%s is not installed on host.", prog)
+ 		}
+ 	}
