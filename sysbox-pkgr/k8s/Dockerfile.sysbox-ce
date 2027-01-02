@@ -34,10 +34,6 @@ ENV SYSBOX_VERSION=${sysbox_version}
 ARG DEST=/opt/sysbox
 ARG CRICTL_VERSION="v1.35.0"
 ARG KUBECTL_VERSION="v1.35.12"
-ARG CRIO_V1_32_TAR="cri-o.${SYS_ARCH}.v1.32.0.tar.gz"
-ARG CRIO_V1_33_TAR="cri-o.${SYS_ARCH}.v1.33.0.tar.gz"
-ARG CRIO_V1_34_TAR="cri-o.${SYS_ARCH}.v1.34.0.tar.gz"
-ARG CRIO_V1_35_TAR="cri-o.${SYS_ARCH}.v1.35.0.tar.gz"
 
 # systemctl (from the systemd package) is what talks to the host's systemd;
 # procps provides sysctl, which the deploy script uses for host sysctls.
@@ -67,7 +63,8 @@ RUN set -eux; \
     echo "${dasel_sha256}  /usr/local/bin/dasel" | sha256sum -c -; \
     chmod +x /usr/local/bin/dasel
 
-# crictl will be copied to the host, and used by the crio installation agents
+# crictl: general-purpose CRI debugging tool, kept in the image for operators
+# troubleshooting the node from the daemonset container.
 RUN wget https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VERSION}/crictl-${CRICTL_VERSION}-linux-${SYS_ARCH}.tar.gz \
     && tar zxvf crictl-${CRICTL_VERSION}-linux-${SYS_ARCH}.tar.gz -C /usr/local/bin \
     && chmod +x /usr/local/bin/crictl \
@@ -101,65 +98,3 @@ COPY systemd/sysbox.service /opt/sysbox/systemd/sysbox.service
 COPY scripts/sysbox-deploy-k8s.sh /opt/sysbox/scripts/sysbox-deploy-k8s.sh
 COPY scripts/sysbox-installer-helper.sh /opt/sysbox/scripts/sysbox-installer-helper.sh
 COPY scripts/sysbox-removal-helper.sh /opt/sysbox/scripts/sysbox-removal-helper.sh
-
-#
-# Load CRI-O installation artifacts
-#
-
-RUN wget https://storage.googleapis.com/cri-o/artifacts/${CRIO_V1_32_TAR} -O cri-o.${SYS_ARCH}.tar.gz \
-    && mkdir -p /opt/crio-deploy/bin/v1.32 \
-    && mv cri-o.${SYS_ARCH}.tar.gz /opt/crio-deploy/bin/v1.32/.
-
-RUN wget https://storage.googleapis.com/cri-o/artifacts/${CRIO_V1_33_TAR} -O cri-o.${SYS_ARCH}.tar.gz \
-    && mkdir -p /opt/crio-deploy/bin/v1.33 \
-    && mv cri-o.${SYS_ARCH}.tar.gz /opt/crio-deploy/bin/v1.33/.
-
-RUN wget https://storage.googleapis.com/cri-o/artifacts/${CRIO_V1_34_TAR} -O cri-o.${SYS_ARCH}.tar.gz \
-    && mkdir -p /opt/crio-deploy/bin/v1.34 \
-    && mv cri-o.${SYS_ARCH}.tar.gz /opt/crio-deploy/bin/v1.34/.
-
-RUN wget https://storage.googleapis.com/cri-o/artifacts/${CRIO_V1_35_TAR} -O cri-o.${SYS_ARCH}.tar.gz \
-    && mkdir -p /opt/crio-deploy/bin/v1.35 \
-    && mv cri-o.${SYS_ARCH}.tar.gz /opt/crio-deploy/bin/v1.35/.
-
-COPY systemd/crio-installer.service /opt/crio-deploy/systemd/crio-installer.service
-COPY systemd/crio-removal.service /opt/crio-deploy/systemd/crio-removal.service
-COPY scripts/crio-extractor.sh /opt/crio-deploy/scripts/crio-extractor.sh
-
-COPY scripts/crio-installer.sh /opt/crio-deploy/scripts/crio-installer.sh
-COPY scripts/crio-removal.sh /opt/crio-deploy/scripts/crio-removal.sh
-
-COPY systemd/kubelet-config-helper.service /opt/crio-deploy/systemd/kubelet-config-helper.service
-COPY scripts/kubelet-config-helper.sh /opt/crio-deploy/scripts/kubelet-config-helper.sh
-
-COPY systemd/kubelet-unconfig-helper.service /opt/crio-deploy/systemd/kubelet-unconfig-helper.service
-COPY scripts/kubelet-unconfig-helper.sh /opt/crio-deploy/scripts/kubelet-unconfig-helper.sh
-
-COPY config/crio-kubelet-options /opt/crio-deploy/config/crio-kubelet-options
-COPY config/etc_cni_net.d_200-loopback.conf /opt/crio-deploy/config/etc_cni_net.d_200-loopback.conf
-COPY config/etc_containers_registries.conf.d_000-shortnames.conf /opt/crio-deploy/config/etc_containers_registries.conf.d_000-shortnames.conf
-COPY config/etc_containers_storage.conf /opt/crio-deploy/config/etc_containers_storage.conf
-COPY config/etc_containers_registries.conf /opt/crio-deploy/config/etc_containers_registries.conf
-COPY config/etc_containers_policy.json /opt/crio-deploy/config/etc_containers_policy.json
-COPY config/etc_containers_registries.d_default.yaml /opt/crio-deploy/config/etc_containers_registries.d_default.yaml
-
-#
-# Load CRI-O patched binaries (to generate correct user-ns mappings)
-#
-
-COPY bin/crio/v1.32/crio /opt/crio-deploy/bin/v1.32/crio-patched
-COPY bin/crio/v1.33/crio /opt/crio-deploy/bin/v1.33/crio-patched
-COPY bin/crio/v1.34/crio /opt/crio-deploy/bin/v1.34/crio-patched
-COPY bin/crio/v1.35/crio /opt/crio-deploy/bin/v1.35/crio-patched
-
-COPY bin/crio/v1.32/pinns /opt/crio-deploy/bin/v1.32/pinns-patched
-COPY bin/crio/v1.33/pinns /opt/crio-deploy/bin/v1.33/pinns-patched
-COPY bin/crio/v1.34/pinns /opt/crio-deploy/bin/v1.34/pinns-patched
-COPY bin/crio/v1.35/pinns /opt/crio-deploy/bin/v1.35/pinns-patched
-
-# COPY preserves the source modes, and the deploy script cp's these onto the
-# host as-is; force the executable bit regardless of how they were staged.
-RUN chmod +x /opt/crio-deploy/bin/v1.32/crio-patched /opt/crio-deploy/bin/v1.32/pinns-patched \
-    && chmod +x /opt/crio-deploy/bin/v1.33/crio-patched /opt/crio-deploy/bin/v1.33/pinns-patched \
-    && chmod +x /opt/crio-deploy/bin/v1.34/crio-patched /opt/crio-deploy/bin/v1.34/pinns-patched \
-    && chmod +x /opt/crio-deploy/bin/v1.35/crio-patched /opt/crio-deploy/bin/v1.35/pinns-patched

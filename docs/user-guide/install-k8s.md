@@ -105,31 +105,25 @@ Sysbox meets the following requirement:
 
 ## Containerd Requirement
 
-Sysbox works best on K8s clusters with K8s v1.30+ and containerd v2.0+ or later, as these support
-user-namespace isolated pods.
+Sysbox requires K8s clusters with K8s v1.30+ and containerd v2.0.5 or later,
+as these support user-namespace isolated pods (`hostUsers: false`).
 
 **NOTE**: containerd v2.0.1 to v2.0.4 have a bug that prevents K8s from
 launching pods with user-namespaces properly when using alternative runtimes
 such as Sysbox. containerd v2.0.5 and above do not have this problem.
 
 The sysbox-deploy-k8s installer (see [next section](#installation-of-sysbox))
-will check if the K8s cluster has a containerd version that properly supports
-user-namespaces. If so, it will configure containerd to let it know that
-the Sysbox runtime is available on the K8s nodes. If not, the sysbox-deploy-k8s
-installer will install a customized CRI-O runtime (alternative to containerd)
-and configure K8s to use CRI-O instead of containerd.
+checks that the K8s node runs a containerd version that properly supports
+user-namespaces, and configures containerd so that the Sysbox runtime is
+available on the node. Clusters that don't meet this requirement are not
+supported: the installer fails with an error and leaves the node untouched.
 
-Usage of the customized CRI-O is not ideal and makes the Sysbox installation
-on the cluster slower. Thus we recommend that the K8s cluster have containerd v2.0.5
-or above. K8s clusters v1.34 and later typically carry such versions of containerd.
-
-**NOTE**: The automatic CRI-O fallback described above is a legacy path kept
-only for backward compatibility with older containerd versions. Per the
+**NOTE:** The automatic patched CRI-O fallback that earlier installers used on
+clusters without user-namespace support was removed in Sysbox v0.7.7 (see the
 [No Support for Patched Runtimes](k8s-installations.md#no-support-for-patched-runtimes)
-declaration, the patched CRI-O runtime is not supported, verified or troubleshot.
-The supported installation mode is unpatched containerd v2.0.5+ with
-user-namespaced pods (`hostUsers: false`) -- see the
-[Supported Kubernetes Installations matrix](k8s-installations.md).
+declaration). This is a breaking change for clusters running containerd older
+than v2.0.5: upgrade containerd (K8s clusters v1.34 and later typically carry
+such versions) or move to a [supported Kubernetes installation](k8s-installations.md).
 
 **NOTE:** On k3s (v1.37+) and RKE2 (v1.33+) nodes the containerd config is
 regenerated from a template next to `config.toml` on every service start:
@@ -157,8 +151,8 @@ additional instructions specific to a Kubernetes distribution, refer to
 [this](install-k8s-distros.md) document.**
 
 Installation is easily done via a daemonset called "sysbox-deploy-k8s", which
-installs the Sysbox and CRI-O binaries onto the desired K8s nodes and performs
-all associated config.
+installs the Sysbox binaries onto the desired K8s nodes and performs all
+associated config.
 
 Steps:
 
@@ -167,16 +161,10 @@ kubectl label nodes <node-name> sysbox-install=yes
 kubectl apply -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-install.yaml
 ```
 
-**NOTE:** On clusters with containerd versions below v2.0.5, the above step
-will cause the Sysbox installer to also install CRI-O on the node (see [prior section](#installation-of-sysbox)).
-This will in turn cause the Sysbox installer to restart the Kubelet on all nodes where
-Sysbox is being installed, causing all pods on the node to be stopped and
-re-created. Depending on the number of pods, this process can take anywhere from
-30 secs to 2 minutes. Wait for this process to complete before proceeding.
-This CRI-O fallback path is legacy and, per the
-[No Support for Patched Runtimes](k8s-installations.md#no-support-for-patched-runtimes)
-declaration, is not supported, verified or troubleshot; use a cluster with
-containerd v2.0.5+ instead.
+**NOTE:** The installer requires containerd v2.0.5+ with user-namespace support
+on every node where Sysbox is installed (see [prior section](#containerd-requirement));
+on nodes that don't meet the requirement it exits with an error and leaves the
+node untouched.
 
 Once Sysbox installation completes, you can proceed to deploy pods with Sysbox
 as shown in section [Pod Deployment](#launching-pods-on-sysbox).
@@ -242,29 +230,18 @@ Notice the `runtimeClassName: sysbox-runc` and `hostUsers: false` lines. The for
 Sysbox to start the pod. The latter tells K8s that the pod should be isolated within a user-namespace
 (root in the pod is an unprivileged user at host level).
 
-The `hostUsers: false` directive works on K8s clusters that [have formal support user-namespaces](https://kubernetes.io/docs/concepts/workloads/pods/user-namespaces/#before-you-begin) (K8s v1.30+ with containerd v2.0.5+). For clusters that don't have formal support for user-namespaces, the `io.kubernetes.cri-o.userns-mode: "auto:size=65536"` (CRI-O specific) annotation is required in the pod spec:
+The `hostUsers: false` directive requires a K8s cluster that [has formal
+support for user-namespaces](https://kubernetes.io/docs/concepts/workloads/pods/user-namespaces/#before-you-begin)
+(K8s v1.30+ with containerd v2.0.5+). Clusters that don't meet this
+requirement are not supported: the CRI-O fallback that covered them was
+removed in v0.7.7 (see the [Containerd Requirement](#containerd-requirement)
+section).
 
-**NOTE:** Without a pod-level user namespace (i.e., without `hostUsers: false`
-or the CRI-O annotation below), containerd v2.x injects unprivileged-ports and
-ICMP sysctls into the Sysbox sandbox, and the sandbox fails to start with an
-`EPERM` error. See the [troubleshooting section](troubleshoot-k8s.md#pod-fails-with-eperm-writing-sysctls-unprivileged-ports--icmp)
+**NOTE:** Without a pod-level user namespace (i.e., without `hostUsers: false`),
+containerd v2.x injects unprivileged-ports and ICMP sysctls into the Sysbox
+sandbox, and the sandbox fails to start with an `EPERM` error. See the
+[troubleshooting section](troubleshoot-k8s.md#pod-fails-with-eperm-writing-sysctls-unprivileged-ports--icmp)
 for details.
-
-```yaml
-apiVersion: v1
-kind: Pod
-metadata:
-  name: ubu-focal-systemd-docker
-  annotations:
-    io.kubernetes.cri-o.userns-mode: "auto:size=65536"
-spec:
-  runtimeClassName: sysbox-runc
-  containers:
-  - name: ubu-focal-systemd-docker
-    image: registry.nestybox.com/nestybox/ubuntu-focal-systemd-docker
-    command: ["/sbin/init"]
-  restartPolicy: Never
-```
 
 See [here](deploy.md#deploying-pods-with-kubernetes--sysbox) for more info.
 
@@ -300,9 +277,8 @@ NOTES:
 -   Make sure to stop all K8s pods deployed with Sysbox prior to uninstalling
     Sysbox.
 
--   The uninstallation will temporarily disrupt all pods on the nodes where CRI-O
-    and Sysbox were installed, for up to 1 minute, as they require the kubelet to
-    restart.
+-   The uninstallation restarts containerd on the nodes where Sysbox was
+    installed, which briefly disrupts pod operations on those nodes.
 
 -   The 'sleep' instructions above ensure that kubelet has a chance to launch
     and execute the daemonsets before the subsequent step.

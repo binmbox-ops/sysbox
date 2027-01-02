@@ -6,9 +6,8 @@
 	fetch_sysbox_ce_bins \
 	fetch_sysbox_ee_bins \
 	check-sysbox-artifacts \
-	check-crio-artifacts \
 	print-image-tag \
-	clean-sysbox-ce clean-crio clean
+	clean-sysbox-ce clean
 
 
 SHELL := /bin/bash
@@ -36,16 +35,13 @@ SYSBOX_CE_VER_FULL = $(shell echo $(SYSBOX_CE_VER) | sed '/-[0-9]/!s/.*/&-0/')
 # Name (without tag) of the sysbox-deploy-k8s image to build.
 K8S_IMAGE ?= ghcr.io/nestybox/sysbox-deploy-k8s
 
-# CRIO versions to build.
-CRIO_VERSIONS = v1.32 v1.33 v1.34 v1.35
-
 # Patch version is used to track changes to the sysbox-deploy-k8s image not related to
 # the Sysbox's version. For example, if we need to rebuild the sysbox-deploy-k8s image
 # due to a change in any of the files in this directory, we bump this patch version.
 # If there's no need for a 'patch' version, then the patch version is set to nil (i.e.,
 # empty). This is useful to distinguish between sysbox-deploy-k8s images that have the
-# same Sysbox version but differ in other components (e.g., crio versions, supported
-# k8s releases, etc.).
+# same Sysbox version but differ in other components (e.g., supported k8s releases,
+# etc.).
 SYSBOX_DEPLOY_K8S_IMAGE_PATCH := ""
 
 # Obtain the current system architecture.
@@ -92,54 +88,23 @@ endif
 	rm -rf $(TMPDIR)
 
 #
-# CRI-O artifacts (only built if not already present at ./bin/crio)
-#
-CRIO_BINS_DIR := $(PWD)/bin/crio
-
-ifeq ($(wildcard $(CRIO_BINS_DIR)),)
-build-crio: crio-build-container
-	@echo "NOTE: building CRI-O binaries at ${PWD}/bin/crio"
-	docker run --rm -v $(shell pwd)/bin:/mnt/results crio-bld
-else
-build-crio:
-	@echo "NOTE: Skipping CRI-O build (found binaries at ${PWD}/bin/crio)"
-endif
-
-crio-build-container:
-	docker build -t crio-bld -f Dockerfile.crio --build-arg sys_arch=$(SYS_ARCH) \
-		--build-arg CRIO_VERSIONS="${CRIO_VERSIONS}" .
-
-#
-# The check-* targets verify that CRI-O, Sysbox binaries and its dependencies are
-# all in the "bin" directory:
+# The check-* targets verify that the Sysbox binaries and its dependencies
+# are all in the "bin" directory:
 #
 # bin
-# ├── crio
-# │   └── v1.24
-# │       └── crio
-# │   └── v1.25
-# │       └── crio
-# │   ├── v1.26
-# │   │   └── crio
-# │   ├── v1.27
-# │   │   └── crio
-# ├── sysbox-ce
-# │   ├── ubuntu-bionic
-# │   │   ├── sysbox-fs
-# │   │   ├── sysbox-mgr
-# │   │   └── sysbox-runc
-# │   └── ubuntu-focal
-# │       ├── sysbox-fs
-# │       ├── sysbox-mgr
-# │       └── sysbox-runc
+# └── sysbox-ce
+#     ├── ubuntu-bionic
+#     │   ├── sysbox-fs
+#     │   ├── sysbox-mgr
+#     │   └── sysbox-runc
+#     └── ubuntu-focal
+#         ├── sysbox-fs
+#         ├── sysbox-mgr
+#         └── sysbox-runc
 #
 
 check-sysbox-artifacts:
 	$(foreach file,$(SYSBOX_BINS),[ -f "bin/sysbox-ce/generic/$(file)" ] || "missing sysbox-ce binary: bin/sysbox-ce/generic/$(file)")
-
-check-crio-artifacts:
-	@$(foreach version,$(CRIO_VERSIONS),[ -f "bin/crio/$(version)/crio" ] || "missing CRI-O binary: bin/crio/$(version)/crio";)
-	@$(foreach version,$(CRIO_VERSIONS),[ -f "bin/crio/$(version)/pinns" ] || "missing CRI-O binary: bin/crio/$(version)/pinns";)
 
 #
 # These targets build the sysbox-deploy-k8s images for sysbox-ce
@@ -147,7 +112,7 @@ check-crio-artifacts:
 
 all: sysbox-deploy-k8s-image
 
-sysbox-deploy-k8s-image: build-crio check-crio-artifacts fetch-sysbox-ce-bins check-sysbox-artifacts
+sysbox-deploy-k8s-image: fetch-sysbox-ce-bins check-sysbox-artifacts
 	docker build -t $(K8S_IMAGE):v$(SYSBOX_CE_VER_FULL)$(SYSBOX_DEPLOY_K8S_IMAGE_PATCH) \
 		--build-arg sys_arch=$(SYS_ARCH) \
 		--build-arg sysbox_version=v$(SYSBOX_CE_VER_FULL) \
@@ -164,7 +129,4 @@ print-image-tag:
 clean-sysbox-ce:
 	-rm -rf bin/sysbox-ce
 
-clean-crio:
-	-rm -rf bin/crio
-
-clean: clean-sysbox-ce clean-crio
+clean: clean-sysbox-ce

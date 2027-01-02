@@ -374,36 +374,6 @@ jobs:
           cp binaries/sysbox-fs/build/amd64/sysbox-fs     sysbox-pkgr/k8s/bin/sysbox-ce/generic/
           cp binaries/sysbox-mgr/build/amd64/sysbox-mgr  sysbox-pkgr/k8s/bin/sysbox-ce/generic/
 
-      # The CRI-O patched binaries only change when their build inputs do,
-      # and building them (4 CRI-O versions from source) is by far the
-      # slowest part of the image build.
-      - name: Cache the CRI-O binaries
-        id: crio-cache
-        uses: actions/cache@v4
-        with:
-          path: sysbox-pkgr/k8s/bin/crio
-          key: crio-bin-amd64-${{ hashFiles('sysbox-pkgr/k8s/Dockerfile.crio', 'sysbox-pkgr/k8s/scripts/crio-build.sh') }}
-
-      - name: Build the patched CRI-O binaries
-        if: steps.crio-cache.outputs.cache-hit != 'true'
-        run: |
-          set -eu
-          # The CRI-O build container writes into bin/ as root, so the
-          # directory must exist beforehand to remain writable by the runner.
-          mkdir -p sysbox-pkgr/k8s/bin
-          docker build -t crio-bld \
-            -f sysbox-pkgr/k8s/Dockerfile.crio \
-            --build-arg sys_arch=amd64 \
-            --build-arg CRIO_VERSIONS="v1.32 v1.33 v1.34 v1.35" \
-            sysbox-pkgr/k8s
-          docker run --rm \
-            -v "${PWD}/sysbox-pkgr/k8s/bin:/mnt/results" \
-            crio-bld
-          for v in v1.32 v1.33 v1.34 v1.35; do
-            [ -f "sysbox-pkgr/k8s/bin/crio/${v}/crio" ] || { echo "missing crio ${v}" >&2; exit 1; }
-            [ -f "sysbox-pkgr/k8s/bin/crio/${v}/pinns" ] || { echo "missing pinns ${v}" >&2; exit 1; }
-          done
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -482,7 +452,8 @@ jobs:
             for t in bash curl wget git jq dasel kubectl; do command -v "${t}" >/dev/null || { echo "missing ${t}" >&2; exit 1; }; done
             [ -x /usr/local/bin/crictl ]
             [ -n "${SYSBOX_VERSION:-}" ]
-            for d in /opt/sysbox/systemd /opt/crio-deploy/bin/v1.32 /opt/crio-deploy/bin/v1.35 \
+            [ ! -d /opt/crio-deploy ]
+            for d in /opt/sysbox/systemd \
                      /opt/shiftfs-k5.4 /opt/shiftfs-k5.10 /opt/shiftfs-k5.11 /opt/shiftfs-k5.13 \
                      /opt/shiftfs-k5.16 /opt/shiftfs-k5.17 /opt/shiftfs-k5.18 /opt/shiftfs-k6.1; do
               [ -d "${d}" ] || { echo "missing ${d}" >&2; exit 1; }

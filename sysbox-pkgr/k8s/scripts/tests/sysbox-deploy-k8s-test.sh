@@ -231,6 +231,79 @@ test_config_containerd_for_sysbox() {
 		pass=$((pass + 1))
 	fi
 
+	# Version 4 config (the containerd 2.3+/2.4 default): the CRI section
+	# containerd reads is the same as for version 3, so the runtime must be
+	# registered in plugins."io.containerd.cri.v1.runtime", not in the
+	# legacy version 2 section.
+	printf 'version = 4\n' >"${cfg}"
+	host_containerd_conf_file="${cfg}"
+	host_containerd_conf_file_backup=""
+	rc=0
+	config_containerd_for_sysbox >/dev/null 2>&1 || rc=$?
+	assert_rc "v4 config, restart ok: status 0" "${rc}" "0"
+	if grep -q '\[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.sysbox-runc\]' "${cfg}"; then
+		echo "PASS: v4 config registers sysbox-runc in the cri.v1.runtime section"
+		pass=$((pass + 1))
+	else
+		echo "FAIL: v4 config does not register sysbox-runc in the cri.v1.runtime section"
+		fail=$((fail + 1))
+	fi
+	if grep -q 'io.containerd.grpc.v1.cri.*sysbox-runc' "${cfg}"; then
+		echo "FAIL: v4 config registered sysbox-runc in the legacy v2 section"
+		fail=$((fail + 1))
+	else
+		echo "PASS: v4 config leaves the legacy v2 section alone"
+		pass=$((pass + 1))
+	fi
+
+	# Version 4 config: SystemdCgroup must be read from the version 3+ CRI
+	# section (the default runtime's value) and copied to sysbox-runc.
+	printf 'version = 4\n\n[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runc.options]\n  SystemdCgroup = true\n' >"${cfg}"
+	host_containerd_conf_file="${cfg}"
+	host_containerd_conf_file_backup=""
+	rc=0
+	config_containerd_for_sysbox >/dev/null 2>&1 || rc=$?
+	assert_rc "v4 SystemdCgroup copy: status 0" "${rc}" "0"
+	if awk '/sysbox-runc.options\]/,/^\s*$/' "${cfg}" | grep -q 'SystemdCgroup = true'; then
+		echo "PASS: v4 sysbox-runc inherits SystemdCgroup = true from the cri.v1.runtime section"
+		pass=$((pass + 1))
+	else
+		echo "FAIL: v4 sysbox-runc did not inherit SystemdCgroup = true"
+		fail=$((fail + 1))
+	fi
+
+	# Version 4 config with a stale version 2 sysbox-runc entry: the stale
+	# entry must be removed as well.
+	printf 'version = 4\n\n[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.sysbox-runc]\n  runtime_type = "io.containerd.runc.v2"\n' >"${cfg}"
+	host_containerd_conf_file="${cfg}"
+	host_containerd_conf_file_backup=""
+	rc=0
+	config_containerd_for_sysbox >/dev/null 2>&1 || rc=$?
+	assert_rc "v4 stale v2 entry: status 0" "${rc}" "0"
+	if grep -q 'io.containerd.grpc.v1.cri.*sysbox-runc' "${cfg}"; then
+		echo "FAIL: stale version 2 sysbox-runc entry still present on a v4 config"
+		fail=$((fail + 1))
+	else
+		echo "PASS: stale version 2 sysbox-runc entry removed on a v4 config"
+		pass=$((pass + 1))
+	fi
+
+	# Version 2 config (containerd 1.x): the runtime must be registered in
+	# the legacy version 2 section.
+	printf 'version = 2\n' >"${cfg}"
+	host_containerd_conf_file="${cfg}"
+	host_containerd_conf_file_backup=""
+	rc=0
+	config_containerd_for_sysbox >/dev/null 2>&1 || rc=$?
+	assert_rc "v2 config, restart ok: status 0" "${rc}" "0"
+	if grep -q '\[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.sysbox-runc\]' "${cfg}"; then
+		echo "PASS: v2 config registers sysbox-runc in the grpc.v1.cri section"
+		pass=$((pass + 1))
+	else
+		echo "FAIL: v2 config does not register sysbox-runc in the grpc.v1.cri section"
+		fail=$((fail + 1))
+	fi
+
 	# Containerd restart fails on a non-RKE2/k3s host: status 3 so callers
 	# don't wait for the runtime handler.
 	printf 'version = 3\n' >"${cfg}"

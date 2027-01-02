@@ -15,7 +15,7 @@ Depends: ${shlibs:Depends},
          ${misc:Depends},
          debconf,
          jq,
-         fuse,
+         fuse3,
          lsb-release,
          rsync,
          iptables

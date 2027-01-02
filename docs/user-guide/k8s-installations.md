@@ -30,7 +30,7 @@ the clean mode (unpatched containerd >= v2.0.5 with `hostUsers: false`).
 
 | Installation | Minimum supported version | containerd version | Clean mode | Verification |
 | ------------ | ------------------------- | ------------------ | ---------- | ------------ |
-| Kubernetes (kubeadm / generic) | K8s v1.32.\*–v1.37.\* | Any containerd >= v2.0.5 (installed by the operator) | Supported (see [known issue](#known-issue-installer-support-for-containerd-config-v4) for containerd config v4) | Verified: kubeadm v1.37.4 with containerd 2.3.8 and 2.4.3 (manual v4 registration) |
+| Kubernetes (kubeadm / generic) | K8s v1.32.\*–v1.37.\* | Any containerd >= v2.0.5 (installed by the operator) | Supported (config v4 is registered automatically since v0.7.7; see the [v0.7.6 known issue](#known-issue-installer-support-for-containerd-config-v4)) | Verified: kubeadm v1.37.4 with containerd 2.3.8 and 2.4.3 (manual v4 registration) |
 | k3s | v1.33.1+k3s1 | Bundled: 2.0.5-k3s1 (first clean release); later releases carry 2.1.x–2.3.x | Supported | Verified: v1.37.4+k3s1 (containerd 2.3.8-k3s1) on Ubuntu 22.04 |
 | Flatcar + k3s | k3s v1.33.1+k3s1 or later | Bundled with k3s: >= 2.0.5 | Supported (see [Flatcar notes](#flatcar-k3s--system-extension)) | Verified: Flatcar 4757.2.6, k3s v1.37.4+k3s1, sysbox sysext 0.7.6 |
 | Alpine Linux + k3s | k3s v1.33.1+k3s1 or later | Bundled with k3s: >= 2.0.5 | Supported (see [Alpine notes](#alpine-linux-k3s--openrc)) | Verified: Alpine 3.25.1, k3s v1.37.4+k3s1, sysbox apk 0.7.6 |
@@ -63,6 +63,12 @@ containerd with a customized (patched) CRI-O runtime on clusters that lack
 user-namespace support, is legacy. Patched runtimes and patched CRI-O
 configurations are not supported, verified or troubleshot. Please move such
 clusters to the clean mode.
+
+The fallback was **removed in Sysbox v0.7.7**: the sysbox-deploy-k8s installer
+now requires containerd v2.0.5+ with user-namespace support and exits with an
+error on nodes that don't meet the requirement, instead of installing the
+patched CRI-O runtime. This is a breaking change for clusters running
+containerd older than v2.0.5.
 
 ## Clean Mode Requirements
 
@@ -120,19 +126,20 @@ containerd v2.4.3 (the `containerd.io` package).
 
 ### Known issue: installer support for containerd config v4
 
-**KNOWN ISSUE (Sysbox v0.7.6 installer):** `containerd config default` on
-containerd 2.3.8 and 2.4.3 produces a **config version 4** file. The 0.7.6
-sysbox-deploy-k8s installer only handles config version 3: on a version 4
-config it writes the `sysbox-runc` runtime into the legacy
-`plugins."io.containerd.grpc.v1.cri"` section, which containerd ignores. The
-installer still exits successfully, but the runtime never shows up in CRI
-(`crictl info` lists only `runc`), and pods with
-`runtimeClassName: sysbox-runc` cannot start. The installer also misreads
+**FIXED in Sysbox v0.7.7.** `containerd config default` on containerd 2.3.8
+and 2.4.3 produces a **config version 4** file. The 0.7.6 sysbox-deploy-k8s
+installer only handles config version 3: on a version 4 config it writes the
+`sysbox-runc` runtime into the legacy `plugins."io.containerd.grpc.v1.cri"`
+section, which containerd ignores. The installer still exits successfully, but
+the runtime never shows up in CRI (`crictl info` lists only `runc`), and pods
+with `runtimeClassName: sysbox-runc` cannot start. The installer also misreads
 `SystemdCgroup` from the wrong section and may write `SystemdCgroup = false`
-on systemd hosts.
+on systemd hosts. The 0.7.7 installer registers the runtime in the
+`plugins."io.containerd.cri.v1.runtime"` section for every config version 3
+and above, so no manual step is needed.
 
-Until the installer is fixed, register the runtime manually in the section
-that config v4 actually reads. Add the following to
+If you are still on the 0.7.6 installer, register the runtime manually in the
+section that config v4 actually reads. Add the following to
 `/etc/containerd/config.toml` (next to the `runc` runtime definition), set
 `SystemdCgroup = true` for both the `runc` and `sysbox-runc` runtimes on
 systemd hosts, ensure `slow_chown = true` is set for the overlayfs snapshotter
@@ -152,8 +159,9 @@ After restarting containerd, `crictl info` should list both `runc` and
 handlers automatically, restart the kubelet (`systemctl restart kubelet`) once
 to refresh the node's `runtimeHandlers` status.
 
-NOTE: this section describes the behavior of the v0.7.6 installer. It will be
-removed once the installer supports containerd config v4 out of the box.
+NOTE: this section describes the behavior of the v0.7.6 installer; the manual
+step is not needed with the v0.7.7 installer, which supports containerd
+config v4 out of the box.
 
 ## k3s
 

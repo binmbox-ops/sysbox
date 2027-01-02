@@ -86,28 +86,15 @@ If a Sysbox pod fails to come up with an `EPERM` error while writing the
 see the [troubleshooting section](troubleshoot-k8s.md#pod-fails-with-eperm-writing-sysctls-unprivileged-ports--icmp)
 on this topic.
 
-For clusters that don't have formal support for user-namespaces, the non-standard `io.kubernetes.cri-o.userns-mode: "auto:size=65536"` annotation
-is required in the pod spec:
-
-```yaml
-apiVersion: v1
-kind: Pod
-metadata:
-  name: ubu-focal-systemd-docker
-  annotations:
-    io.kubernetes.cri-o.userns-mode: "auto:size=65536"
-spec:
-  runtimeClassName: sysbox-runc
-  containers:
-  - name: ubu-focal-systemd-docker
-    image: registry.nestybox.com/nestybox/ubuntu-focal-systemd-docker
-    command: ["/sbin/init"]
-  restartPolicy: Never
-```
-
-The `io.kubernetes.cri-o.userns-mode` annotation tells CRI-O (containerd alternative installed by Sysbox on K8s clusters
-without user-namespaces support) to launch this as a fake-root pod (i.e., root user in the pod maps to an unprivileged
-user on the host) and to allocate a range of 65536 Linux user-namespace user and group IDs.
+`hostUsers: false` (with `runtimeClassName: sysbox-runc`) is the only supported
+way to run Sysbox pods, as in the sample spec above: it requires containerd
+v2.0.5 or later with pod-level user namespaces. Clusters that don't have
+formal support for user-namespaces are not supported -- the patched CRI-O
+fallback that older Sysbox versions used on such clusters (and the
+`io.kubernetes.cri-o.userns-mode` annotation it required) was removed in
+Sysbox v0.7.7. See the
+[No Support for Patched Runtimes](k8s-installations.md#no-support-for-patched-runtimes)
+declaration and the [Supported Kubernetes Installations matrix](k8s-installations.md).
 
 Also, for Sysbox pods you typically want to avoid sharing the process (pid)
 namespace between containers in a pod. Thus, avoid setting
