@@ -75,7 +75,7 @@ or pods to run with each, depending on your needs.
 *   [How it Works](#how-it-works)
 *   [Comparison to Related Technologies](#comparison-to-related-technologies)
 *   [Audience](#audience)
-*   [Sysbox Enterprise Edition](#sysbox-enterprise-edition)
+*   [Sysbox Enterprise Edition](#sysbox-enterprise-edition-deprecated)
 *   [Sysbox Features](#sysbox-features)
 *   [System Containers](#system-containers)
 *   [Installation](#installation)
@@ -276,17 +276,22 @@ Kubernetes pod spec example:
 apiVersion: v1
 kind: Pod
 metadata:
-  name: ubu-bio-systemd-docker
-  annotations:
-    io.kubernetes.cri-o.userns-mode: "auto:size=65536"
+  name: ubu-focal-systemd-docker
 spec:
   runtimeClassName: sysbox-runc
+  hostUsers: false
   containers:
-  - name: ubu-bio-systemd-docker
-    image: registry.nestybox.com/nestybox/ubuntu-bionic-systemd-docker
+  - name: ubu-focal-systemd-docker
+    image: registry.nestybox.com/nestybox/ubuntu-focal-systemd-docker
     command: ["/sbin/init"]
   restartPolicy: Never
 ```
+
+The `hostUsers: false` directive gives the pod its own user-namespace (it
+requires K8s v1.30+ with containerd v2.0.5+). On older clusters, use the
+CRI-O-specific `io.kubernetes.cri-o.userns-mode` annotation instead; see the
+[deployment chapter](docs/user-guide/deploy.md#deploying-pods-with-kubernetes--sysbox)
+for details.
 
 You can choose whatever container image you want, Sysbox places no requirements
 on the image.
@@ -435,7 +440,8 @@ Here is a short list; the Sysbox issue tracker has many more.
 
 *   Continued improvements to container isolation.
 
-*   Exposing host devices inside system containers with proper permissions.
+*   Exposing more host device types (beyond the GPU and tunnel devices already
+    supported) inside system containers with proper permissions.
 
 ## Contact
 

@@ -18,6 +18,7 @@ methods supported, and any other requirements:
 | Ubuntu Jammy (22.04)  | ✓               | ✓           | ✓                 | 5.15+      | No (but recommended if kernel < 5.19) | |
 | Ubuntu Focal  (20.04) | ✓               | ✓           | ✓                 | 5.4+       | If kernel < 5.12 | |
 | Ubuntu Bionic (18.04) | ✓               | ✓           | ✓                 | 5.3+       | If kernel < 5.12 | [Kernel upgrade notes](#ubuntu-kernel-upgrade) |
+| Alpine Linux (3.20+)  | ✓ (apk)         | WIP         | WIP               | 5.12+      | No | OpenRC-based; see [Alpine notes](user-guide/install-package.md#available-sysbox-packages) |
 | Debian Bullseye (11)  | ✓               | WIP         | ✓                 | 5.5+       | If kernel < 5.12 | |
 | Debian Buster (10)    | ✓               | WIP         | ✓                 | 5.5+       | If kernel < 5.12 | [Kernel upgrade notes](#debian-kernel-upgrade) |
 | Fedora (34 to 37)     | WIP             | WIP         | ✓                 | 5.12+      | No | |
@@ -27,7 +28,7 @@ methods supported, and any other requirements:
 | Amazon Linux 2        | WIP             | WIP         | ✓                 | 5.12+      | No | [Kernel upgrade notes](https://repost.aws/knowledge-center/amazon-linux-2-kernel-upgrade) |
 | Amazon Linux 2023     | WIP             | WIP         | ✓                 | 6.1+       | No | |
 | RedHat Enterprise     | WIP             | WIP         |                   | 5.12+      | No | Sysbox-EE only |
-| Flatcar               | ✓               | ✓           |                   | 5.10+      | If kernel < 5.12  | Sysbox-EE only; see [here](user-guide/install-flatcar.md). |
+| Flatcar               | ✓               | ✓           |                   | 5.10+      | If kernel < 5.12  | Sysbox-EE (legacy); CE ships a systemd system extension image and K8s installer artifacts in the [releases](https://github.com/binmbox-ops/sysbox/releases). See [here](user-guide/install-flatcar.md). |
 
 **NOTES:**
 

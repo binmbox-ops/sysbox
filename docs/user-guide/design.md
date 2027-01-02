@@ -100,7 +100,7 @@ ID-mapped mounts (see prior section) but predates it.
 
 However, shiftfs is not a standard mechanism and therefore not available in most
 Linux distros. It's only included with Ubuntu, but can also be [installed
-manually](install-package.md#installing-shiftfs) on Debian and Flatcar.
+manually](install-package.md#installing-shiftfs-for-linux-kernels--63) on Debian and Flatcar.
 
 Sysbox detects the presence of the shiftfs module and uses it when appropriate
 (e.g., when ID-mapped mounts are not available or can't be used on top of a
@@ -128,7 +128,7 @@ shiftfs           24576  0
 ```
 
 If shiftfs is not present and you have a Ubuntu, Debian, or Flatcar host, see
-the [User Guide's Installation Chapter](install-package.md#installing-shiftfs)
+the [User Guide's Installation Chapter](install-package.md#installing-shiftfs-for-linux-kernels--63)
 for info on how to install it.
 
 ## Overlayfs mounts inside the Sysbox Container

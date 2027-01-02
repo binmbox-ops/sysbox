@@ -81,6 +81,11 @@ There are two key pieces of the pod's spec that tie it to Sysbox:
 
 **NOTE**: The `hostUsers: false` directive only works on K8s clusters that have formal support user-namespaces (K8s v1.30+ with containerd v2.0.5+).
 
+If a Sysbox pod fails to come up with an `EPERM` error while writing the
+`net.ipv4.ip_unprivileged_port_start` or `net.ipv4.ping_group_range` sysctls,
+see the [troubleshooting section](troubleshoot-k8s.md#pod-fails-with-eperm-writing-sysctls-unprivileged-ports--icmp)
+on this topic.
+
 For clusters that don't have formal support for user-namespaces, the non-standard `io.kubernetes.cri-o.userns-mode: "auto:size=65536"` annotation
 is required in the pod spec:
 

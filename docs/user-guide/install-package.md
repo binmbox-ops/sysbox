@@ -1,6 +1,6 @@
 # Sysbox User Guide: Installation with the Sysbox Package
 
-This document describes how to install Sysbox using the [packaged versions](https://github.com/nestybox/sysbox/releases).
+This document describes how to install Sysbox using the [packaged versions](https://github.com/binmbox-ops/sysbox/releases).
 
 This is usually the case when installing Sysbox on hosts that have Docker in
 them.
@@ -20,7 +20,7 @@ see the [Sysbox developer's guide](../developers-guide/README.md).
   - [Host Requirements](#host-requirements)
   - [Installing Sysbox](#installing-sysbox)
   - [Installing Sysbox Enterprise Edition (Sysbox-EE)](#installing-sysbox-enterprise-edition-sysbox-ee)
-  - [Installing Shiftfs](#installing-shiftfs)
+  - [Installing Shiftfs](#installing-shiftfs-for-linux-kernels--63)
   - [Miscellaneous Installation Info](#miscellaneous-installation-info)
     - [Docker Runtime Configuration](#docker-runtime-configuration)
     - [Docker Userns-Remap](#docker-userns-remap)
@@ -33,12 +33,18 @@ see the [Sysbox developer's guide](../developers-guide/README.md).
 
 ## Available Sysbox Packages
 
-We are currently offering the [Sysbox packages](https://github.com/nestybox/sysbox/releases) for Ubuntu and Debian distributions.
+We currently offer the following pre-built [Sysbox packages](https://github.com/binmbox-ops/sysbox/releases):
 
-This means that for other distros you must [build and install Sysbox from source](https://github.com/nestybox/sysbox/blob/master/docs/developers-guide/build.md).
+-   **Ubuntu/Debian:** the `sysbox-ce` deb package (systemd-based hosts).
+-   **Alpine Linux:** the `sysbox` apk package (validated on Alpine 3.25). The
+    package ships an OpenRC service, and loads the required kernel modules
+    (`fuse`, `tun` and `configfs`) via `/etc/modules-load.d/sysbox.conf` plus a
+    post-install hook, so no kernel-flavor-specific kmod package is needed.
 
-We are working on creating packaged versions for the other supported distros, and
-expect to have them soon (ETA spring 2022).
+**NOTE:** the pre-built packages and release binaries are built for amd64 only;
+on other architectures (e.g., arm64) you must [build and install Sysbox from source](https://github.com/binmbox-ops/sysbox/blob/master/docs/developers-guide/build.md).
+
+This means that for distros without a package you must [build and install Sysbox from source](https://github.com/binmbox-ops/sysbox/blob/master/docs/developers-guide/build.md).
 
 ## Host Requirements
 
@@ -46,7 +52,8 @@ The Linux host on which Sysbox runs must meet the following requirements:
 
 1.  It must have one of the [supported Linux distros](../distro-compat.md).
 
-2.  Systemd must be the host's process-manager (the default in the supported distros).
+2.  Systemd must be the host's process-manager (the default in the supported
+    distros; the Alpine package uses an OpenRC service instead).
 
 ## Installing Sysbox
 
@@ -54,18 +61,17 @@ The Linux host on which Sysbox runs must meet the following requirements:
 [uninstall it](#uninstallation) first and then follow
 the installation instructions below.
 
-1.  Download the latest Sysbox package from the [release](https://github.com/nestybox/sysbox/releases) page:
+1.  Download the latest Sysbox package from the [release](https://github.com/binmbox-ops/sysbox/releases) page:
 
 ```
-$ wget https://downloads.nestybox.com/sysbox/releases/v0.7.1/sysbox-ce_0.7.1-0.linux_amd64.deb
+$ wget https://github.com/binmbox-ops/sysbox/releases/download/v0.7.6/sysbox-ce_0.7.6-0.linux_amd64.deb
 ```
 
 2.  Verify that the checksum of the downloaded file fully matches the
-    expected/published one. For example:
+    expected/published one (see `SHA256SUMS.txt` in the release assets). For example:
 
 ```console
-sha256sum sysbox-ce_0.7.1.linux_amd64.deb
-9d6d5484f980d0a17f86c492c1262015c2afb66280bdb97215b79fde6a0261c5  sysbox-ce_0.7.1.linux_amd64.deb
+sha256sum sysbox-ce_0.7.6-0.linux_amd64.deb
 ```
 
 3.  If Docker is running on the host, we recommend stopping and removing all
@@ -85,7 +91,7 @@ below for more on this.
 
 ```console
 $ sudo apt-get install jq
-$ sudo apt-get install ./sysbox-ce_0.7.1-0.linux_amd64.deb
+$ sudo apt-get install ./sysbox-ce_0.7.6-0.linux_amd64.deb
 ```
 
 NOTE: the `jq` tool is used by the Sysbox installer.
@@ -459,7 +465,7 @@ To upgrade Sysbox, first uninstall Sysbox and re-install the updated version.
 
 You can find the latest versions of Sysbox here:
 
--   [Sysbox Community Edition Releases](https://github.com/nestybox/sysbox/releases/tag/v0.7.1).
+-   [Sysbox Community Edition Releases](https://github.com/binmbox-ops/sysbox/releases).
 -   [Sysbox Enterprise Edition Releases](https://github.com/nestybox/sysbox-ee/releases/tag/v0.5.2) [DEPRECATED]
 
 Note that you must stop all Sysbox containers on the host prior to uninstalling

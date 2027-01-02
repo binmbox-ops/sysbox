@@ -12,7 +12,7 @@ Note that usually you don't need to modify Sysbox's default configuration.
 -   [Sysbox Log Configuration](#sysbox-log-configuration)
 -   [Sysbox Data Store Configuration \[ v0.3.0+ \]](#sysbox-data-store-configuration--v030-)
 -   [Container Capabilities Configuration \[ v0.5.0+ \]](#container-capabilities-configuration--v050-)
--   [Speeding up Sysbox by Disallowing Trusted Overlay Xattributes](#speeding-up-sysbox-by-disallowing-trusted-overlay-xattributes)
+-   [Speeding up Sysbox by Disallowing Trusted Overlay Xattributes](#speeding-up-sysbox-by-disallowing-trusted-overlay-xattributes--v062-or-earlier)
 -   [Ignoring Chowns of Sysfs](#ignoring-chowns-of-sysfs)
 -   [Disabling ID-mapped Mounts on Sysbox](#disabling-id-mapped-mounts-on-sysbox)
 -   [Disabling Shiftfs on Sysbox](#disabling-shiftfs-on-sysbox)
