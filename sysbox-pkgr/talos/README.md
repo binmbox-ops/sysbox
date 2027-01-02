@@ -17,7 +17,6 @@ The extension ships everything Sysbox needs and wires it into Talos:
 | `/usr/local/bin/rsync`       | statically linked; `sysbox-mgr` syncs data stores with it |
 | `/usr/local/bin/fusermount3` | statically linked; `sysbox-fs` mounts FUSE filesystems with it |
 | `/etc/cri/conf.d/10-sysbox.part` | registers the `sysbox-runc` containerd CRI runtime handler |
-| `/etc/cri/conf.d/15-sysbox-no-unpriv-ports.part` | disables containerd CRI's unprivileged-ports/ICMP sysctl injection so Sysbox sandboxes can start (see [Notes](#notes-and-troubleshooting)) |
 | `/usr/local/etc/containers/sysbox-mgr.yaml` | extension service spec (host runner mode) |
 | `/usr/local/etc/containers/sysbox-fs.yaml`  | extension service spec (host runner mode) |
 
@@ -315,20 +314,6 @@ spec:
   `hostNetwork` together with `hostUsers: false`. System container pods always
   get their own network namespace, so a CNI is required for them to become
   Ready.
-* **containerd injects unprivileged-port/ICMP sysctls by default — the
-  extension disables this.** Since containerd 2.0 the CRI plugin defaults
-  `enable_unprivileged_ports` and `enable_unprivileged_icmp` to `true`, which
-  injects `net.ipv4.ip_unprivileged_port_start=0` and
-  `net.ipv4.ping_group_range` into the spec of every sandbox that uses neither
-  the host network nor the host user namespaces. A Sysbox sandbox init runs in a
-  *child* user namespace while containerd creates the sandbox netns in the
-  *parent* user namespace, so those `net.*` writes fail with `EPERM` and the
-  sandbox never reaches Ready. The extension ships
-  `/etc/cri/conf.d/15-sysbox-no-unpriv-ports.part`, which sets both options to
-  `false`. This is a CRI-plugin-wide setting — it applies to every runtime on
-  the node — so containers that are *not* Sysbox also lose the injected
-  sysctls (binding ports below 1024 again requires `CAP_NET_BIND_SERVICE`, ping
-  `CAP_NET_RAW`).
 * **`iptables`.** `sysbox-runc` resolves the iptables tools from
   `/usr/sbin`, `/sbin` and then `$PATH`; Talos ships them in `/usr/bin`, which
   the `$PATH` fallback covers.
