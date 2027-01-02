@@ -10,12 +10,21 @@
 # docker build -t nestybox/sysbox-deploy-k8s .
 #
 
-# Note: we use a centos base image because it carries a systemctl that can
-# communicate with the host's systemd via dbus. This does not work when using a
-# ubuntu + systemd image (systemctl can't not connect to the host's dbus, even
-# though the host's dbus socket was mounted into the container).
+# Note: any base image carrying a systemctl works, provided the pod shares the
+# host's PID namespace (hostPID: true in the k8s manifests) and exports
+# SYSTEMD_IGNORE_CHROOT=1. Modern systemctl (systemd >= v220) connects directly
+# to the host's /run/systemd/private socket when running as root, and rejects
+# the connection unless the peer credentials look sane: the kernel reports the
+# peer PID as 0 in SO_PEERCRED when the peer (the host's systemd) lives outside
+# the caller's PID namespace, and systemd's getpeercred() wrapper turns that
+# into -ENODATA ("Failed to connect to bus: No data available"). With hostPID
+# the peer PID is visible and every systemctl verb works; SYSTEMD_IGNORE_CHROOT
+# =1 keeps systemctl from deciding it is "in a chroot" (with hostPID its
+# /proc/1/root differs from /) and silently skipping legacy verbs like
+# daemon-reload. The old centos7 base worked without hostPID only because
+# systemd 219 predates the getpeercred() PID check; CentOS 7 is EOL.
 
-FROM ghcr.io/nestybox/centos7/systemd:latest@sha256:5c9ddf5778bfb6bb737a6bf4547bae97413e8a2a4968652936f43ad340c48b08
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 
 ARG sys_arch
 ENV SYS_ARCH=${sys_arch}
@@ -24,23 +33,39 @@ ENV SYSBOX_VERSION=${sysbox_version}
 
 ARG DEST=/opt/sysbox
 ARG CRICTL_VERSION="v1.35.0"
+ARG KUBECTL_VERSION="v1.35.12"
 ARG CRIO_V1_32_TAR="cri-o.${SYS_ARCH}.v1.32.0.tar.gz"
 ARG CRIO_V1_33_TAR="cri-o.${SYS_ARCH}.v1.33.0.tar.gz"
 ARG CRIO_V1_34_TAR="cri-o.${SYS_ARCH}.v1.34.0.tar.gz"
 ARG CRIO_V1_35_TAR="cri-o.${SYS_ARCH}.v1.35.0.tar.gz"
 
-RUN sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-* \
-    && sed -i 's|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|g' /etc/yum.repos.d/CentOS-*
+# systemctl (from the systemd package) is what talks to the host's systemd;
+# procps provides sysctl, which the deploy script uses for host sysctls.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl wget git bc jq \
+        systemd procps \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN yum install -y curl wget git bc which epel-release \
-    && yum install -y jq \
-    && yum clean all
-
-RUN curl -Lso /bin/kubectl https://storage.googleapis.com/kubernetes-release/release/$(curl -s https://storage.googleapis.com/kubernetes-release/release/stable.txt)/bin/linux/${SYS_ARCH}/kubectl && \
+# Pinned kubectl (the script only issues basic node/pod calls, which are
+# API-stable; v1.35 sits inside the v1.32-v1.37 support window of the deploy
+# script). The previous 'latest stable' fetch was not reproducible.
+RUN curl -Lso /bin/kubectl https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${SYS_ARCH}/kubectl && \
     chmod +x /bin/kubectl
 
-RUN wget https://github.com/TomWright/dasel/releases/download/v1.27.3/dasel_linux_${SYS_ARCH} \
-    && mv dasel_linux_${SYS_ARCH} dasel && chmod +x dasel && mv ./dasel /usr/local/bin/dasel
+# dasel must stay on the v1.x line: sysbox-deploy-k8s.sh uses the v1 CLI
+# (dasel put <type> -f ... -p toml ..., dasel delete -s ...), which dasel
+# v2/v3 rejected with different flags. sha256-pinned per arch.
+RUN set -eux; \
+    case "${SYS_ARCH}" in \
+        amd64) dasel_sha256=1a5adbf8e5b69f48ad5d1665bf7ed056ea3ff8cf3312ce2dc7c3209939873489 ;; \
+        arm64) dasel_sha256=b7f7abb81866e99efee9ba9d9959b383ab0c7b68bc32e08b8dcc2a545ac8550e ;; \
+        *) echo "unsupported sys_arch: ${SYS_ARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -Lso /usr/local/bin/dasel https://github.com/TomWright/dasel/releases/download/v1.27.3/dasel_linux_${SYS_ARCH}; \
+    echo "${dasel_sha256}  /usr/local/bin/dasel" | sha256sum -c -; \
+    chmod +x /usr/local/bin/dasel
 
 # crictl will be copied to the host, and used by the crio installation agents
 RUN wget https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL_VERSION}/crictl-${CRICTL_VERSION}-linux-${SYS_ARCH}.tar.gz \
@@ -48,15 +73,16 @@ RUN wget https://github.com/kubernetes-sigs/cri-tools/releases/download/${CRICTL
     && chmod +x /usr/local/bin/crictl \
     && rm -f crictl-${CRICTL_VERSION}-linux-${SYS_ARCH}.tar.gz
 
-# shiftfs-dkms sources
-RUN git clone --branch k5.4 https://github.com/nestybox/shiftfs-dkms.git /opt/shiftfs-k5.4 \
-    && git clone --branch k5.10 https://github.com/nestybox/shiftfs-dkms.git /opt/shiftfs-k5.10 \
-    && git clone --branch k5.11 https://github.com/nestybox/shiftfs-dkms.git /opt/shiftfs-k5.11 \
-    && git clone --branch k5.13 https://github.com/nestybox/shiftfs-dkms.git /opt/shiftfs-k5.13 \
-    && git clone --branch k5.16 https://github.com/nestybox/shiftfs-dkms.git /opt/shiftfs-k5.16 \
-    && git clone --branch k5.17 https://github.com/nestybox/shiftfs-dkms.git /opt/shiftfs-k5.17 \
-    && git clone --branch k5.18 https://github.com/nestybox/shiftfs-dkms.git /opt/shiftfs-k5.18 \
-    && git clone --branch k6.1 https://github.com/nestybox/shiftfs-dkms.git /opt/shiftfs-k6.1
+# shiftfs-dkms sources (the nestybox GitHub repos moved to the docker-archive
+# org after the Docker acquisition; use the canonical URLs)
+RUN git clone --branch k5.4 https://github.com/docker-archive/nestybox.shiftfs-dkms.git /opt/shiftfs-k5.4 \
+    && git clone --branch k5.10 https://github.com/docker-archive/nestybox.shiftfs-dkms.git /opt/shiftfs-k5.10 \
+    && git clone --branch k5.11 https://github.com/docker-archive/nestybox.shiftfs-dkms.git /opt/shiftfs-k5.11 \
+    && git clone --branch k5.13 https://github.com/docker-archive/nestybox.shiftfs-dkms.git /opt/shiftfs-k5.13 \
+    && git clone --branch k5.16 https://github.com/docker-archive/nestybox.shiftfs-dkms.git /opt/shiftfs-k5.16 \
+    && git clone --branch k5.17 https://github.com/docker-archive/nestybox.shiftfs-dkms.git /opt/shiftfs-k5.17 \
+    && git clone --branch k5.18 https://github.com/docker-archive/nestybox.shiftfs-dkms.git /opt/shiftfs-k5.18 \
+    && git clone --branch k6.1 https://github.com/docker-archive/nestybox.shiftfs-dkms.git /opt/shiftfs-k6.1
 
 #
 # Load Sysbox installation artifacts
@@ -130,3 +156,10 @@ COPY bin/crio/v1.32/pinns /opt/crio-deploy/bin/v1.32/pinns-patched
 COPY bin/crio/v1.33/pinns /opt/crio-deploy/bin/v1.33/pinns-patched
 COPY bin/crio/v1.34/pinns /opt/crio-deploy/bin/v1.34/pinns-patched
 COPY bin/crio/v1.35/pinns /opt/crio-deploy/bin/v1.35/pinns-patched
+
+# COPY preserves the source modes, and the deploy script cp's these onto the
+# host as-is; force the executable bit regardless of how they were staged.
+RUN chmod +x /opt/crio-deploy/bin/v1.32/crio-patched /opt/crio-deploy/bin/v1.32/pinns-patched \
+    && chmod +x /opt/crio-deploy/bin/v1.33/crio-patched /opt/crio-deploy/bin/v1.33/pinns-patched \
+    && chmod +x /opt/crio-deploy/bin/v1.34/crio-patched /opt/crio-deploy/bin/v1.34/pinns-patched \
+    && chmod +x /opt/crio-deploy/bin/v1.35/crio-patched /opt/crio-deploy/bin/v1.35/pinns-patched

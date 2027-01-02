@@ -17,8 +17,18 @@
 # to the sysbox-runc/sysbox-fs/sysbox-mgr release assets; the workflow
 # verifies this with cmp before uploading.
 #
-# NOTE: nothing here pushes anywhere except creating the GitHub Release;
-# the workflow runs only when a maintainer pushes a v* tag.
+# The k8s-image job additionally builds the sysbox-deploy-k8s daemonset image
+# (from the exact binaries the 'binaries' job built) and pushes it to
+# ghcr.io/binmbox-ops/sysbox-deploy-k8s on tag pushes, with an SPDX SBOM and
+# SLSA provenance attestation attached in the registry, and scans it with
+# trivy (SARIF to the Security tab; findings are triaged, never auto-fixed).
+# It can also run on workflow_dispatch (branch builds without pushing by
+# default; the push_image input opts into pushing). On workflow_dispatch only
+# the binaries and k8s-image jobs run: the package/release jobs are tag-only.
+#
+# NOTE: nothing here pushes anywhere except creating the GitHub Release and
+# pushing the sysbox-deploy-k8s image; the package jobs run only when a
+# maintainer pushes a v* tag.
 #
 
 name: release
@@ -27,6 +37,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      push_image:
+        description: "Push the sysbox-deploy-k8s image to ghcr.io (default: build only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -117,6 +133,7 @@ jobs:
 
   deb:
     name: sysbox-ce deb (jammy baseline)
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     needs: binaries
     steps:
@@ -215,6 +232,7 @@ jobs:
 
   apk:
     name: Alpine apk (alpine:3.25)
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     needs: binaries
     steps:
@@ -267,6 +285,7 @@ jobs:
 
   sysext:
     name: Flatcar sysext
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     needs: binaries
     steps:
@@ -314,8 +333,202 @@ jobs:
             sysext-out/*.sha256
           if-no-files-found: error
 
+  k8s-image:
+    name: sysbox-deploy-k8s image (linux/amd64)
+    runs-on: ubuntu-latest
+    needs: binaries
+    permissions:
+      contents: read
+      packages: write
+      # The trivy image scan uploads SARIF to the Security tab (same
+      # convention as security.yml; findings never fail the build).
+      security-events: write
+    env:
+      K8S_IMAGE: ghcr.io/binmbox-ops/sysbox-deploy-k8s
+      # Same trivy pin as security.yml.
+      TRIVY_VERSION: '0.77.0'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download the release binaries
+        # The image must carry exactly the binaries that go into the GitHub
+        # Release assets, so package the ones the 'binaries' job built.
+        uses: actions/download-artifact@v4
+        with:
+          name: sysbox-binaries
+          path: binaries
+
+      - name: Stage the sysbox binaries for the image
+        # sysbox-pkgr/k8s/Dockerfile.sysbox-ce expects the sysbox binaries
+        # under bin/sysbox-ce/generic (the layout the k8s Makefile produces).
+        # The image tag follows the upstream convention: v<VERSION>-0 (the
+        # VERSION file plus the "-0" patch suffix).
+        run: |
+          set -eu
+          version=$(tr -d '[:space:]' < VERSION)
+          full=$(echo "${version}" | sed '/-[0-9]/!s/.*/&-0/')
+          echo "IMAGE_TAG=v${full}" >> "${GITHUB_ENV}"
+          mkdir -p sysbox-pkgr/k8s/bin/sysbox-ce/generic
+          cp binaries/sysbox-runc/build/amd64/sysbox-runc sysbox-pkgr/k8s/bin/sysbox-ce/generic/
+          cp binaries/sysbox-fs/build/amd64/sysbox-fs     sysbox-pkgr/k8s/bin/sysbox-ce/generic/
+          cp binaries/sysbox-mgr/build/amd64/sysbox-mgr  sysbox-pkgr/k8s/bin/sysbox-ce/generic/
+
+      # The CRI-O patched binaries only change when their build inputs do,
+      # and building them (4 CRI-O versions from source) is by far the
+      # slowest part of the image build.
+      - name: Cache the CRI-O binaries
+        id: crio-cache
+        uses: actions/cache@v4
+        with:
+          path: sysbox-pkgr/k8s/bin/crio
+          key: crio-bin-amd64-${{ hashFiles('sysbox-pkgr/k8s/Dockerfile.crio', 'sysbox-pkgr/k8s/scripts/crio-build.sh') }}
+
+      - name: Build the patched CRI-O binaries
+        if: steps.crio-cache.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          # The CRI-O build container writes into bin/ as root, so the
+          # directory must exist beforehand to remain writable by the runner.
+          mkdir -p sysbox-pkgr/k8s/bin
+          docker build -t crio-bld \
+            -f sysbox-pkgr/k8s/Dockerfile.crio \
+            --build-arg sys_arch=amd64 \
+            --build-arg CRIO_VERSIONS="v1.32 v1.33 v1.34 v1.35" \
+            sysbox-pkgr/k8s
+          docker run --rm \
+            -v "${PWD}/sysbox-pkgr/k8s/bin:/mnt/results" \
+            crio-bld
+          for v in v1.32 v1.33 v1.34 v1.35; do
+            [ -f "sysbox-pkgr/k8s/bin/crio/${v}/crio" ] || { echo "missing crio ${v}" >&2; exit 1; }
+            [ -f "sysbox-pkgr/k8s/bin/crio/${v}/pinns" ] || { echo "missing pinns ${v}" >&2; exit 1; }
+          done
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to ghcr.io
+        if: github.event_name == 'push' || inputs.push_image
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push the sysbox-deploy-k8s image
+        # Publishing path: the image is pushed with an SPDX SBOM and a SLSA
+        # provenance attestation attached in the registry (viewable with
+        # 'gh attestation verify'). On tag pushes this also publishes
+        # 'latest' next to the versioned tag the manifests pin.
+        if: github.event_name == 'push' || inputs.push_image
+        uses: docker/build-push-action@v6
+        with:
+          context: sysbox-pkgr/k8s
+          file: sysbox-pkgr/k8s/Dockerfile.sysbox-ce
+          build-args: |
+            sys_arch=amd64
+            sysbox_version=${{ env.IMAGE_TAG }}
+          tags: |
+            ghcr.io/binmbox-ops/sysbox-deploy-k8s:${{ env.IMAGE_TAG }}
+            ghcr.io/binmbox-ops/sysbox-deploy-k8s:latest
+          push: true
+          sbom: true
+          provenance: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build the sysbox-deploy-k8s image (no push)
+        # workflow_dispatch build-only path: attestations require a registry
+        # push, so this variant only loads the image locally for the
+        # verify/scan steps.
+        if: github.event_name != 'push' && !inputs.push_image
+        uses: docker/build-push-action@v6
+        with:
+          context: sysbox-pkgr/k8s
+          file: sysbox-pkgr/k8s/Dockerfile.sysbox-ce
+          build-args: |
+            sys_arch=amd64
+            sysbox_version=${{ env.IMAGE_TAG }}
+          tags: ghcr.io/binmbox-ops/sysbox-deploy-k8s:${{ env.IMAGE_TAG }}
+          push: false
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Pull the published image
+        # Verify and scan the exact artifact that landed in the registry,
+        # attestation manifest included.
+        if: github.event_name == 'push' || inputs.push_image
+        run: docker pull "${K8S_IMAGE}:${IMAGE_TAG}"
+
+      - name: Verify the image
+        # The image must carry exactly the release binaries, the deploy
+        # script must be at the path the manifests invoke, and every tool
+        # the script shells out to must be present.
+        run: |
+          set -eu
+          cid=$(docker create "${K8S_IMAGE}:${IMAGE_TAG}")
+          mkdir image-contents
+          docker cp "${cid}:/opt/sysbox/bin/generic/sysbox-runc" image-contents/sysbox-runc
+          docker cp "${cid}:/opt/sysbox/bin/generic/sysbox-fs"   image-contents/sysbox-fs
+          docker cp "${cid}:/opt/sysbox/bin/generic/sysbox-mgr"  image-contents/sysbox-mgr
+          docker rm "${cid}" > /dev/null
+          cmp binaries/sysbox-runc/build/amd64/sysbox-runc image-contents/sysbox-runc
+          cmp binaries/sysbox-fs/build/amd64/sysbox-fs     image-contents/sysbox-fs
+          cmp binaries/sysbox-mgr/build/amd64/sysbox-mgr  image-contents/sysbox-mgr
+          docker run --rm "${K8S_IMAGE}:${IMAGE_TAG}" /bin/bash -c '
+            set -eu
+            bash -n /opt/sysbox/scripts/sysbox-deploy-k8s.sh
+            for t in bash curl wget git jq dasel kubectl; do command -v "${t}" >/dev/null || { echo "missing ${t}" >&2; exit 1; }; done
+            [ -x /usr/local/bin/crictl ]
+            [ -n "${SYSBOX_VERSION:-}" ]
+            for d in /opt/sysbox/systemd /opt/crio-deploy/bin/v1.32 /opt/crio-deploy/bin/v1.35 \
+                     /opt/shiftfs-k5.4 /opt/shiftfs-k5.10 /opt/shiftfs-k5.11 /opt/shiftfs-k5.13 \
+                     /opt/shiftfs-k5.16 /opt/shiftfs-k5.17 /opt/shiftfs-k5.18 /opt/shiftfs-k6.1; do
+              [ -d "${d}" ] || { echo "missing ${d}" >&2; exit 1; }
+            done
+            echo "image verification ok (SYSBOX_VERSION=${SYSBOX_VERSION})"
+          '
+
+      - name: Trivy image scan (HIGH/CRITICAL)
+        # Owner directive: scan, report, triage before fixing -- the scan
+        # never fails the build (same rule as security.yml). Scanning the
+        # docker-saved tarball keeps this independent of ghcr package
+        # visibility, which is private until the first publish is flipped.
+        run: |
+          set -eu
+          docker save -o trivy-image.tar "${K8S_IMAGE}:${IMAGE_TAG}"
+          docker run --rm -v "${PWD}:/work" -w /work \
+            "aquasec/trivy:${TRIVY_VERSION}" image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 0 \
+            --format sarif \
+            --output /work/trivy-k8s-image.sarif \
+            --input trivy-image.tar
+          docker run --rm -v "${PWD}:/work" -w /work \
+            "aquasec/trivy:${TRIVY_VERSION}" image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 0 \
+            --format table \
+            --input trivy-image.tar | tee trivy-k8s-image.txt
+          {
+            echo "### trivy image scan (${K8S_IMAGE}:${IMAGE_TAG})"
+            echo '```'
+            cat trivy-k8s-image.txt
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload trivy SARIF (image)
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-k8s-image.sarif
+          category: trivy-image-k8s-deploy
+
   release:
     name: GitHub Release
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     needs: [binaries, deb, apk, sysext]
     steps:
