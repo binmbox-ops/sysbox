@@ -46,6 +46,11 @@ this document has only been tested in the following scenarios:
 | Rancher RKE2          |  Ubuntu Focal                              | [(6)](install-k8s-distros.md#rancher-next-gen-kubernetes-engine-rke2) |
 | Kinvolk Lokomotive    |  Flatcar                                   | [(7)](install-k8s-distros.md#kinvolk-lokomotive) |
 
+**NOTE:** The RKE1 (Rancher RKE) and Kinvolk Lokomotive rows are legacy and
+NOT supported; see the [Supported Kubernetes Installations](k8s-installations.md)
+matrix for the current supported set (kubeadm/generic, k3s, Flatcar+k3s,
+Alpine+k3s, RKE2, and the managed clouds).
+
 For the full matrix of supported Kubernetes installations (minimum versions,
 containerd versions, and installation-specific notes for kubeadm/generic
 clusters, k3s, RKE2, Flatcar, Alpine Linux, and the managed cloud offerings),

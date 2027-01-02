@@ -38,7 +38,7 @@ the clean mode (unpatched containerd >= v2.0.5 with `hostUsers: false`).
 | Amazon EKS | Node group on EKS-optimized AMI v20250915 (2025-09-15) or later | AMI-dependent: 2.1.4 (first 2.x in EKS AMIs); newer AMIs carry 2.2.x/2.3.x | Supported | Not verified locally; check empirically (see [managed clusters](#managed-kubernetes-clusters-eks-gke-aks)) |
 | Google GKE | v1.34+ | 2.1 (GKE 1.34+) | Supported on 1.34+. GKE 1.33 carries containerd 2.0 with an undocumented patch level: verify empirically. GKE <= 1.32 (containerd 1.7): not supported | Not verified locally; check empirically |
 | Azure AKS | v1.32+ on the AzureLinux 3.0 or Ubuntu 24.04 (osSKU `Ubuntu2404`) node images | 2.0 with an undocumented patch level: verify empirically | Supported if the node's containerd is >= 2.0.5; otherwise not supported | Not verified locally; check empirically |
-| Rancher RKE (RKE1), Kinvolk Lokomotive | — | — | Not supported: outside the supported Kubernetes v1.32.\*–v1.37.\* range | — |
+| Rancher RKE (RKE1), Kinvolk Lokomotive | — | — | Not supported: RKE1 — EOL (v1.8 is the final release), Docker-based runtime, so the clean-mode requirement (unpatched containerd >= 2.0.5) is not met; Lokomotive — EOL since 2021 | — |
 
 Notes:
 
@@ -61,8 +61,8 @@ via the `hostUsers: false` pod directive.
 The older installation path, in which the sysbox-deploy-k8s installer replaces
 containerd with a customized (patched) CRI-O runtime on clusters that lack
 user-namespace support, is legacy. Patched runtimes and patched CRI-O
-configurations are neither documented nor supported, and we do not verify or
-troubleshoot them. Please move such clusters to the clean mode.
+configurations are not supported, verified or troubleshot. Please move such
+clusters to the clean mode.
 
 ## Clean Mode Requirements
 
@@ -221,8 +221,10 @@ Flatcar has three specifics that differ from the generic flow:
 3.  **Which service to restart.** Flatcar runs its own host-level
     `containerd.service` (used by Docker) that is independent of the containerd
     bundled inside k3s. The installer restarts the host `containerd.service`,
-    which does **not** apply the k3s containerd config. To apply the runtime
-    registration, restart the **k3s** service:
+    which does **not** apply the k3s containerd config. The installer exits 0
+    as if the config were applied, so don't rely on its restart; check the
+    runtimeHandlers after restarting k3s. To apply the runtime registration,
+    restart the **k3s** service:
 
     ```console
     systemctl restart k3s
