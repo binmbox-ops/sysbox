@@ -108,9 +108,10 @@ We recommend you check when your Linux distro picks up the fix and apply it.
 **Problem:**
 
 [CVE 2022-0811](https://www.crowdstrike.com/blog/cr8escape-new-vulnerability-discovered-in-cri-o-container-engine-cve-2022-0811/)
-is a vulnerability that affects the CRI-O runtime. Since installing Sysbox on
-Kubernetes clusters [currently installs CRI-O](install-k8s.md#cri-o-requirement),
-such clusters may be vulnerable.
+is a vulnerability that affects the CRI-O runtime. Installing Sysbox on
+Kubernetes clusters [may install CRI-O](install-k8s.md#containerd-requirement)
+on clusters whose containerd doesn't support user-namespaces, so such clusters
+may be vulnerable.
 
 The vulnerability allows a user with rights to deploy pods on the Kubernetes
 cluster to achieve container escape and get root access to the underlying node,
@@ -131,7 +132,7 @@ v0.5.1 or later (e.g., run `systemctl status sysbox` on the K8s node).
 
 If you have a prior version of Sysbox installed in your cluster, then your CRI-O
 is vulnerable. In this case we recommend upgrading the Sysbox version on your
-Kubernetes cluster, using the steps described [here](install-k8s.md#upgrading-sysbox-or-sysbox-enterprise).
+Kubernetes cluster, using the steps described [here](install-k8s.md#upgrading-sysbox-or-sysbox-enterprise-deprecated).
 
 
 ## CVE 2024-21626 (runc container breakout through process cwd trickery and leaked fds)

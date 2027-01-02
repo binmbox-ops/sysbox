@@ -18,6 +18,10 @@ supported architectures -- it's expected to be mostly a testing/validation exerc
 | amd64         |    v0.1.0+               |
 | arm64         |    v0.5.0+               |
 
+**NOTE:** the pre-built release artifacts (the sysbox-ce deb, the Alpine apk
+and the Flatcar system extension image) are currently built for amd64 only.
+On arm64 hosts, [build and install Sysbox from source](developers-guide/README.md)
+instead.
 
 Please file a new issue if you have a use-case that requires a non-supported
 architecture.

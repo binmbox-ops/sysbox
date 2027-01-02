@@ -5,7 +5,7 @@ Sysbox. Each section covers a different Kubernetes distro.
 
 ## Contents
 
--   [Kubernetes (regular)](#kubernetes-(regular))
+-   [Kubernetes (regular)](#kubernetes-regular)
 -   [AWS Elastic Kubernetes Service (EKS)](#aws-elastic-kubernetes-service-eks)
 -   [Azure Kubernetes Service (AKS)](#azure-kubernetes-service-aks)
 -   [Google Kubernetes Engine (GKE)](#google-kubernetes-engine-gke)
@@ -33,7 +33,8 @@ An easy way to do this is using [eksctl](https://eksctl.io/), the official CLI
 for AWS EKS.
 
 For example, the following cluster configuration yaml creates an EKS cluster with
-Kubernetes v1.20 and a [managed node-group](https://docs.aws.amazon.com/eks/latest/userguide/eks-compute.html)
+a [supported Kubernetes version](install-k8s.md#kubernetes-version-requirements)
+and a [managed node-group](https://docs.aws.amazon.com/eks/latest/userguide/eks-compute.html)
 composed of 3 Ubuntu-based nodes (t3.xlarge instances):
 
 ```yaml
@@ -43,11 +44,11 @@ kind: ClusterConfig
 metadata:
   name: my-cluster
   region: us-west-2
-  version: "1.20"
+  version: "1.33"
 
 managedNodeGroups:
   - name: ubuntu-nodes
-    amiFamily: Ubuntu2004
+    amiFamily: Ubuntu2204
     instanceType: t3.xlarge
     desiredCapacity: 3
     minSize: 3

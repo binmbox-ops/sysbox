@@ -16,15 +16,15 @@ are installing Sysbox on a regular host (i.e., not a Kubernetes host), follow
 -   [Kubernetes Distro Requirements](#kubernetes-distro-requirements)
 -   [Kubernetes Version Requirements](#kubernetes-version-requirements)
 -   [Kubernetes Worker Node Requirements](#kubernetes-worker-node-requirements)
--   [CRI-O Requirement](#cri-o-requirement)
+-   [Containerd Requirement](#containerd-requirement)
 -   [Installation of Sysbox](#installation-of-sysbox)
--   [Installation of Sysbox Enterprise Edition (Sysbox-EE)](#installation-of-sysbox-enterprise-edition-sysbox-ee)
+-   [Installation of Sysbox Enterprise Edition (Sysbox-EE)](#installation-of-sysbox-enterprise-edition-sysbox-ee-deprecated)
 -   [Installation Manifests](#installation-manifests)
--   [Pod Deployment](#pod-deployment)
+-   [Pod Deployment](#launching-pods-on-sysbox)
 -   [Limitations](#limitations)
 -   [Uninstallation](#uninstallation)
--   [Upgrading Sysbox or Sysbox Enterprise](#upgrading-sysbox-or-sysbox-enterprise)
--   [Replacing Sysbox with Sysbox Enterprise](#replacing-sysbox-with-sysbox-enterprise)
+-   [Upgrading Sysbox or Sysbox Enterprise](#upgrading-sysbox-or-sysbox-enterprise-deprecated)
+-   [Replacing Sysbox with Sysbox Enterprise](#replacing-sysbox-with-sysbox-enterprise-deprecated)
 -   [Troubleshooting](#troubleshooting)
 
 ## Kubernetes Distro Requirements
@@ -119,7 +119,14 @@ present the service applies `config-v3.toml.tmpl` and ignores
 order). On a version 3 config -- the k3s v1.37+ / containerd 2.x default --
 operators should therefore create `config-v3.toml.tmpl` (e.g., containing
 `{{ template "base" . }}`) so the registration survives restarts; creating
-`config.toml.tmpl` instead switches the node to a version 2 config.
+`config.toml.tmpl` instead switches the node to a version 2 config. The
+installer never creates the template itself: when the applicable template is
+missing, the `sysbox-runc` registration in `config.toml` is ephemeral (it is
+lost when the service regenerates the config) and the installer logs a
+warning. Also note that on k3s/RKE2 nodes containerd is managed by the
+`k3s`/`rke2` (or `-agent`) service: the installer doesn't restart it (that
+would take down the daemonset), so restart that service (or the node) after
+the installation to register the runtime.
 
 ## Installation of Sysbox
 
@@ -135,18 +142,18 @@ Steps:
 
 ```console
 kubectl label nodes <node-name> sysbox-install=yes
-kubectl apply -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-install.yaml
+kubectl apply -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-install.yaml
 ```
 
 **NOTE:** On clusters with containerd versions below v2.0.5, the above step
 will cause the Sysbox installer to also install CRI-O on the node (see [prior section](#installation-of-sysbox)).
 This will in turn cause the Sysbox installer to restart the Kubelet on all nodes where
-Sysbox ibeing installed, causing all pods on the node to be stopped and
+Sysbox is being installed, causing all pods on the node to be stopped and
 re-created. Depending on the number of pods, this process can take anywhere from
 30 secs to 2 minutes. Wait for this process to complete before proceeding.
 
 Once Sysbox installation completes, you can proceed to deploy pods with Sysbox
-as shown in section [Pod Deployment](#pod-deployment).
+as shown in section [Pod Deployment](#launching-pods-on-sysbox).
 
 Additional notes:
 
@@ -155,7 +162,7 @@ Additional notes:
 
 -   Installing Sysbox on a node does not imply all pods on the node are deployed
     with Sysbox. You choose which pods use Sysbox via the pod's spec (see
-    [Pod Deployment](#pod-deployment) below). Pods that don't use Sysbox
+    [Pod Deployment](#launching-pods-on-sysbox) below). Pods that don't use Sysbox
     continue to use the default low-level runtime (i.e., the OCI runc) or any
     other runtime you choose.
 
@@ -170,16 +177,13 @@ Additional notes:
 Sysbox Enterprise Edition (Sysbox-EE) is the enterprise version of Sysbox, with
 improved security, functionality, performance, life-cycle, and Nestybox support.
 
-The installation for Sysbox Enterprise Edition (Sysbox-EE) in Kubernetes
-clusters is exactly the same as for Sysbox (see [prior section](#installation-of-sysbox)),
-except that you use the `sysbox-ee-install.yaml` instead of `sysbox-install.yaml`:
+The installation flow for Sysbox Enterprise Edition (Sysbox-EE) in Kubernetes
+clusters was the same as for Sysbox (see [prior section](#installation-of-sysbox)),
+using an EE-specific install manifest.
 
-```console
-kubectl label nodes <node-name> sysbox-install=yes
-kubectl apply -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-ee-install.yaml
-```
-
-**NOTE:** either Sysbox or Sysbox Enterprise must be installed on a given host, never both.
+**NOTE:** Sysbox-EE is deprecated and no EE manifests are shipped in this
+repository; use `sysbox-install.yaml` (Sysbox CE) instead. Either Sysbox or
+Sysbox Enterprise must be installed on a given host, never both.
 
 ## Installation Manifests
 
@@ -214,6 +218,12 @@ Sysbox to start the pod. The latter tells K8s that the pod should be isolated wi
 
 The `hostUsers: false` directive works on K8s clusters that [have formal support user-namespaces](https://kubernetes.io/docs/concepts/workloads/pods/user-namespaces/#before-you-begin) (K8s v1.30+ with containerd v2.0.5+). For clusters that don't have formal support for user-namespaces, the `io.kubernetes.cri-o.userns-mode: "auto:size=65536"` (CRI-O specific) annotation is required in the pod spec:
 
+**NOTE:** Without a pod-level user namespace (i.e., without `hostUsers: false`
+or the CRI-O annotation below), containerd v2.x injects unprivileged-ports and
+ICMP sysctls into the Sysbox sandbox, and the sandbox fails to start with an
+`EPERM` error. See the [troubleshooting section](troubleshoot-k8s.md#pod-fails-with-eperm-writing-sysctls-unprivileged-ports--icmp)
+for details.
+
 ```yaml
 apiVersion: v1
 kind: Pod
@@ -247,26 +257,17 @@ pod limitations.
 To uninstall Sysbox:
 
 ```console
-kubectl delete -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-install.yaml
+kubectl delete -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-install.yaml
 sleep 30
 
-kubectl apply -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-uninstall.yaml
+kubectl apply -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-uninstall.yaml
 sleep 60
 
-kubectl delete -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-uninstall.yaml
+kubectl delete -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-uninstall.yaml
 ```
 
-For Sysbox Enterprise, use the `sysbox-ee-cleanup-k8s.yaml` instead of the `sysbox-cleanup-k8s.yaml`:
-
-```console
-kubectl delete -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-ee-install.yaml
-sleep 30
-
-kubectl apply -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-ee-uninstall.yaml
-sleep 60
-
-kubectl delete -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-ee-uninstall.yaml
-```
+**NOTE:** the deprecated Sysbox-EE uninstall manifests are not shipped in this
+repository.
 
 NOTES:
 
@@ -284,8 +285,8 @@ NOTES:
 
 The [sysbox-install manifest](../../sysbox-k8s-manifests/sysbox-install.yaml) points to
 a container image that carries the Sysbox binaries that are installed
-onto the Kubernetes worker nodes. The same applies to the
-[sysbox-ee-install manifest](../../sysbox-k8s-manifests/sysbox-ee-install.yaml) for Sysbox Enterprise.
+onto the Kubernetes worker nodes. The same applies to the deprecated
+[Sysbox-EE daemonset manifest](../../sysbox-pkgr/k8s/manifests/daemonset/sysbox-ee-deploy-k8s.yaml).
 
 Nestybox regularly updates these manifests to point to the container images
 carrying the latest Sysbox and Sysbox Enterprise releases.
@@ -302,7 +303,7 @@ Sysbox Enterprise Edition (Sysbox-EE) is a drop-in replacement for Sysbox.
 
 If you have a host with Sysbox and wish to install Sysbox Enterprise in it,
 simply [uninstall Sysbox](#uninstallation) and
-[install Sysbox Enterprise](#installation-of-sysbox-enterprise-edition-sysbox-ee)
+[install Sysbox Enterprise](#installation-of-sysbox-enterprise-edition-sysbox-ee-deprecated)
 from your K8s clusters as described above.
 
 **NOTE:** While it's possible to have some worker nodes with Sysbox and others

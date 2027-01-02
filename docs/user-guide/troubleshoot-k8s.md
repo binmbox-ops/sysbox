@@ -12,6 +12,7 @@ For troubleshooting outside of Kubernetes environments, see [here](troubleshoot.
 -   [The sysbox-deploy-k8s daemonset causes pods to enter "Error" state](#the-sysbox-deploy-k8s-daemonset-causes-pods-to-enter-error-state)
 -   [CRI-O Can't find CNI Binaries](#cri-o-cant-find-cni-binaries)
 -   [Pod stuck in "Creating" status](#pod-stuck-in-creating-status)
+-   [Pod fails with EPERM writing sysctls (unprivileged ports / ICMP)](#pod-fails-with-eperm-writing-sysctls-unprivileged-ports--icmp)
 -   [Sysbox health status](#sysbox-health-status)
 -   [CRI-O health status](#cri-o-health-status)
 -   [Kubelet health status](#kubelet-health-status)
@@ -197,8 +198,82 @@ The same applies to K8s cluster where CRI-O is installed.
 Note that restarting containerd (or CRI-O) will cause all pods on the node to be restarted
 (including the kube-proxy and CNI pods).
 
-If the sysbox runtime config is not present, then [uninstall](install-k8s.md#uninstallation-of-sysbox-or-sysbox-enterprise)
+If the sysbox runtime config is not present, then [uninstall](install-k8s.md#uninstallation)
 and [re-install](install-k8s.md) the sysbox daemonset.
+
+**NOTE:** On k3s/RKE2 nodes the containerd config is regenerated from a
+template on every service start, and containerd is managed by the
+`k3s`/`rke2` (or `-agent`) service rather than by `containerd.service`. See
+the [containerd requirement section](install-k8s.md#containerd-requirement)
+for the operator steps on these distributions.
+
+## Pod fails with EPERM writing sysctls (unprivileged ports / ICMP)
+
+If pods with `runtimeClassName: sysbox-runc` remain in the `ContainerCreating`
+state and `kubectl describe <pod-name>` reports a `FailedCreatePodSandBox`
+event with an error such as:
+
+```console
+Failed to create pod sandbox: ... write sysctl key net.ipv4.ip_unprivileged_port_start: \
+write /proc/sys/net/ipv4/ip_unprivileged_port_start: permission denied
+```
+
+(or the analogous error for `net.ipv4.ping_group_range`), then containerd
+failed to apply the sysctls it injects into the pod sandbox.
+
+### Cause
+
+Since containerd v2.0, the CRI plugin defaults `enable_unprivileged_ports` and
+`enable_unprivileged_icmp` to `true`. For every sandbox that uses neither the
+host network nor the host's user namespaces, containerd injects the sysctls
+`net.ipv4.ip_unprivileged_port_start = 0` and `net.ipv4.ping_group_range` into
+the sandbox spec, and the sandbox init applies them to the sandbox's network
+namespace.
+
+The Sysbox sandbox init runs in a nested (child) user namespace, while
+containerd creates the sandbox's network namespace in the host's (parent) user
+namespace. From the nested user namespace, those `net.*` sysctls cannot be
+written to a network namespace owned by the host's user namespace: the write
+fails with `EPERM`, and the sandbox never reaches Ready.
+
+### Resolution: run the pod with `hostUsers: false` (recommended)
+
+The documented way to run Sysbox pods is with the pod-level user namespace,
+i.e., the `hostUsers: false` directive in the pod's spec (see the examples in
+the [deployment](deploy.md#deploying-pods-with-kubernetes--sysbox) and
+[installation](install-k8s.md#launching-pods-on-sysbox) chapters). When the
+pod has its own user namespace, containerd doesn't inject these sysctls, so
+the EPERM error goes away. This requires K8s v1.30+ with containerd v2.0.5+.
+
+On nodes where the containerd overlayfs snapshotter doesn't support idmapped
+mounts, launching such pods fails instead with an error such as
+`snapshotter "overlayfs" doesn't support idmap mounts`. In that case, set the
+snapshotter's `slow_chown` option in the node's containerd config:
+
+```toml
+[plugins."io.containerd.snapshotter.v1.overlayfs"]
+  slow_chown = true
+```
+
+### Alternative: disable the sysctl injection node-wide
+
+If you can't run the pods with `hostUsers: false`, you can stop containerd
+from injecting these sysctls at all by setting the two CRI options to `false`
+in the node's containerd config (the section name depends on the config
+version: `io.containerd.grpc.v1.cri` for a version 2 config,
+`io.containerd.cri.v1.runtime` for a version 3 config):
+
+```toml
+[plugins."io.containerd.grpc.v1.cri"]
+  enable_unprivileged_ports = false
+  enable_unprivileged_icmp = false
+```
+
+**NOTE:** this is a CRI-plugin-wide, node-wide setting: it applies to every
+runtime on the node, not only `sysbox-runc`. Containers that are not Sysbox
+containers likewise stop getting these sysctls injected (binding ports below
+1024 requires `CAP_NET_BIND_SERVICE` again, and `ping` requires `CAP_NET_RAW`).
+Prefer `hostUsers: false` when possible.
 
 ## Sysbox health status
 
