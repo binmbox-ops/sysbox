@@ -288,9 +288,9 @@ spec:
 ```
 
 The `hostUsers: false` directive gives the pod its own user-namespace (it
-requires K8s v1.30+ with containerd v2.0.5+). On older clusters, use the
-CRI-O-specific `io.kubernetes.cri-o.userns-mode` annotation instead; see the
-[deployment chapter](docs/user-guide/deploy.md#deploying-pods-with-kubernetes--sysbox)
+requires K8s v1.30+ with containerd v2.0.5+; clusters that don't meet this
+requirement are not supported). See the [supported Kubernetes installations](docs/user-guide/k8s-installations.md)
+matrix and the [deployment chapter](docs/user-guide/deploy.md#deploying-pods-with-kubernetes--sysbox)
 for details.
 
 You can choose whatever container image you want, Sysbox places no requirements
