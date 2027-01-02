@@ -142,7 +142,7 @@ Steps:
 
 ```console
 kubectl label nodes <node-name> sysbox-install=yes
-kubectl apply -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-install.yaml
+kubectl apply -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-install.yaml
 ```
 
 **NOTE:** On clusters with containerd versions below v2.0.5, the above step
@@ -177,16 +177,13 @@ Additional notes:
 Sysbox Enterprise Edition (Sysbox-EE) is the enterprise version of Sysbox, with
 improved security, functionality, performance, life-cycle, and Nestybox support.
 
-The installation for Sysbox Enterprise Edition (Sysbox-EE) in Kubernetes
-clusters is exactly the same as for Sysbox (see [prior section](#installation-of-sysbox)),
-except that you use the `sysbox-ee-install.yaml` instead of `sysbox-install.yaml`:
+The installation flow for Sysbox Enterprise Edition (Sysbox-EE) in Kubernetes
+clusters was the same as for Sysbox (see [prior section](#installation-of-sysbox)),
+using an EE-specific install manifest.
 
-```console
-kubectl label nodes <node-name> sysbox-install=yes
-kubectl apply -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-ee-install.yaml
-```
-
-**NOTE:** either Sysbox or Sysbox Enterprise must be installed on a given host, never both.
+**NOTE:** Sysbox-EE is deprecated and no EE manifests are shipped in this
+repository; use `sysbox-install.yaml` (Sysbox CE) instead. Either Sysbox or
+Sysbox Enterprise must be installed on a given host, never both.
 
 ## Installation Manifests
 
@@ -260,26 +257,17 @@ pod limitations.
 To uninstall Sysbox:
 
 ```console
-kubectl delete -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-install.yaml
+kubectl delete -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-install.yaml
 sleep 30
 
-kubectl apply -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-uninstall.yaml
+kubectl apply -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-uninstall.yaml
 sleep 60
 
-kubectl delete -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-uninstall.yaml
+kubectl delete -f https://raw.githubusercontent.com/binmbox-ops/sysbox/release-0.7.6/sysbox-k8s-manifests/sysbox-uninstall.yaml
 ```
 
-For Sysbox Enterprise, use the `sysbox-ee-cleanup-k8s.yaml` instead of the `sysbox-cleanup-k8s.yaml`:
-
-```console
-kubectl delete -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-ee-install.yaml
-sleep 30
-
-kubectl apply -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-ee-uninstall.yaml
-sleep 60
-
-kubectl delete -f https://raw.githubusercontent.com/nestybox/sysbox/master/sysbox-k8s-manifests/sysbox-ee-uninstall.yaml
-```
+**NOTE:** the deprecated Sysbox-EE uninstall manifests are not shipped in this
+repository.
 
 NOTES:
 
@@ -297,8 +285,8 @@ NOTES:
 
 The [sysbox-install manifest](../../sysbox-k8s-manifests/sysbox-install.yaml) points to
 a container image that carries the Sysbox binaries that are installed
-onto the Kubernetes worker nodes. The same applies to the
-[sysbox-ee-install manifest](../../sysbox-pkgr/k8s/manifests/daemonset/sysbox-ee-deploy-k8s.yaml) for Sysbox Enterprise.
+onto the Kubernetes worker nodes. The same applies to the deprecated
+[Sysbox-EE daemonset manifest](../../sysbox-pkgr/k8s/manifests/daemonset/sysbox-ee-deploy-k8s.yaml).
 
 Nestybox regularly updates these manifests to point to the container images
 carrying the latest Sysbox and Sysbox Enterprise releases.
